@@ -1,0 +1,1029 @@
+"""
+Jira Test Case Generator - Streamlit UI
+Main application entry point
+"""
+import streamlit as st
+import pandas as pd
+from jira_service import JiraService
+from config import Config
+from typing import Dict, List, Any
+
+
+# Page configuration
+st.set_page_config(
+    page_title="Jira Test Case Generator",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+
+def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
+    """
+    Parse Atlassian Document Format (ADF) to readable text
+
+    Args:
+        adf_content: ADF JSON structure
+
+    Returns:
+        Formatted text string
+    """
+    if not isinstance(adf_content, dict):
+        return str(adf_content)
+
+    def parse_node(node: Dict[str, Any], level: int = 0) -> str:
+        """Recursively parse ADF nodes"""
+        if not isinstance(node, dict):
+            return str(node)
+
+        node_type = node.get("type", "")
+        content = node.get("content", [])
+        text = node.get("text", "")
+        attrs = node.get("attrs", {})
+        marks = node.get("marks", [])
+
+        result = ""
+
+        # Handle different node types
+        if node_type == "doc":
+            # Document root
+            for child in content:
+                result += parse_node(child, level)
+
+        elif node_type == "paragraph":
+            # Paragraph
+            for child in content:
+                result += parse_node(child, level)
+            result += "\n\n"
+
+        elif node_type == "text":
+            # Plain text with optional marks (bold, italic, etc.)
+            formatted_text = text
+
+            # Apply text formatting based on marks
+            for mark in marks:
+                mark_type = mark.get("type", "")
+                if mark_type == "strong":
+                    formatted_text = f"**{formatted_text}**"
+                elif mark_type == "em":
+                    formatted_text = f"*{formatted_text}*"
+                elif mark_type == "code":
+                    formatted_text = f"`{formatted_text}`"
+                elif mark_type == "link":
+                    href = mark.get("attrs", {}).get("href", "")
+                    formatted_text = f"[{formatted_text}]({href})"
+
+            result += formatted_text
+
+        elif node_type == "heading":
+            # Heading
+            heading_level = attrs.get("level", 1)
+            heading_text = ""
+            for child in content:
+                heading_text += parse_node(child, level)
+            result += f"{'#' * heading_level} {heading_text.strip()}\n\n"
+
+        elif node_type == "bulletList":
+            # Bullet list
+            for child in content:
+                result += parse_node(child, level)
+
+        elif node_type == "orderedList":
+            # Ordered list
+            for idx, child in enumerate(content, 1):
+                result += parse_node(child, level, idx)
+
+        elif node_type == "listItem":
+            # List item
+            item_text = ""
+            for child in content:
+                item_text += parse_node(child, level + 1)
+            indent = "  " * level
+            # Use bullet point for better display
+            result += f"{indent}• {item_text.strip()}\n"
+
+        elif node_type == "codeBlock":
+            # Code block
+            code_text = ""
+            for child in content:
+                code_text += parse_node(child, level)
+            language = attrs.get("language", "")
+            result += f"```{language}\n{code_text.strip()}\n```\n\n"
+
+        elif node_type == "blockquote":
+            # Blockquote
+            quote_text = ""
+            for child in content:
+                quote_text += parse_node(child, level)
+            result += f"> {quote_text.strip()}\n\n"
+
+        elif node_type == "hardBreak":
+            # Line break
+            result += "\n"
+
+        elif node_type == "rule":
+            # Horizontal rule
+            result += "---\n\n"
+
+        elif node_type == "mention":
+            # User mention
+            mention_text = attrs.get("text", "@user")
+            result += mention_text
+
+        elif node_type == "emoji":
+            # Emoji
+            emoji_text = attrs.get("text", attrs.get("shortName", ""))
+            result += emoji_text
+
+        elif node_type == "inlineCard" or node_type == "blockCard":
+            # Link card - check if it's an attachment or external link
+            url = attrs.get("url", "")
+            # Skip attachment links, keep external links
+            if url and "/attachment/" not in url and "/rest/api/" not in url:
+                result += f"[{url}]({url})\n\n"
+            # Otherwise skip (it's an internal attachment reference)
+
+        elif node_type == "media" or node_type == "mediaGroup" or node_type == "mediaSingle":
+            # Media/attachment - skip completely as we only want text content
+            pass
+
+        elif node_type == "table":
+            # Table - skip complex rendering for now
+            result += "\n[Table content not displayed]\n\n"
+
+        else:
+            # Unknown node type - try to process content if it exists
+            if content:
+                for child in content:
+                    result += parse_node(child, level)
+
+        return result
+
+    try:
+        return parse_node(adf_content).strip()
+    except Exception as e:
+        return f"Error parsing description: {str(e)}\n\nRaw content: {str(adf_content)}"
+
+
+def initialize_session_state():
+    """Initialize session state variables"""
+    if 'jira_service' not in st.session_state:
+        st.session_state.jira_service = None
+    if 'sprint_data' not in st.session_state:
+        st.session_state.sprint_data = None
+    if 'issues_data' not in st.session_state:
+        st.session_state.issues_data = None
+    if 'selected_issue' not in st.session_state:
+        st.session_state.selected_issue = None
+
+
+def setup_jira_connection():
+    """Setup Jira connection in sidebar"""
+    st.sidebar.title(" Configuration")
+    
+    with st.sidebar.expander("Jira Settings", expanded=True):
+        jira_url = st.text_input(
+            "Jira Base URL",
+            value=Config.JIRA_BASE_URL,
+            placeholder="https://your-domain.atlassian.net",
+            help="Your Jira instance URL"
+        )
+        
+        jira_email = st.text_input(
+            "Email",
+            value=Config.JIRA_EMAIL,
+            placeholder="your-email@example.com",
+            help="Your Jira account email"
+        )
+        
+        jira_token = st.text_input(
+            "API Token",
+            value=Config.JIRA_API_TOKEN,
+            type="password",
+            placeholder="Your Jira API token",
+            help="Generate from: https://id.atlassian.com/manage-profile/security/api-tokens"
+        )
+        
+        if st.button("Connect to Jira", type="primary"):
+            if jira_url and jira_email and jira_token:
+                try:
+                    st.session_state.jira_service = JiraService(jira_url, jira_email, jira_token)
+                    st.success("Connected to Jira successfully!")
+                except Exception as e:
+                    st.error(f"Connection failed: {str(e)}")
+            else:
+                st.warning("Please fill in all fields")
+    
+    return st.session_state.jira_service is not None
+
+
+def display_sprint_section(jira_service: JiraService):
+    """Display sprint information section"""
+    st.header("Sprint Stories")
+    
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        sprint_id = st.number_input(
+            "Sprint ID",
+            min_value=1,
+            step=1,
+            help="Enter the Sprint ID to fetch stories"
+        )
+    
+    with col2:
+        st.write("")  # Spacing
+        st.write("")  # Spacing
+        fetch_sprint = st.button("Fetch Sprint Stories", type="primary")
+    
+    if fetch_sprint and sprint_id:
+        with st.spinner("Fetching sprint data..."):
+            try:
+                # Get sprint details
+                sprint_data = jira_service.get_sprint(int(sprint_id))
+                st.session_state.sprint_data = sprint_data
+                
+                # Get sprint issues
+                issues_response = jira_service.get_sprint_issues(
+                    int(sprint_id),
+                    max_results=100,
+                    fields=["summary", "description", "status", "assignee", "priority", "issuetype"]
+                )
+                st.session_state.issues_data = issues_response.get("issues", [])
+                
+                st.success(f"Fetched {len(st.session_state.issues_data)} stories from sprint")
+                
+            except Exception as e:
+                st.error(f"Error fetching sprint data: {str(e)}")
+    
+    # Display sprint info
+    if st.session_state.sprint_data:
+        sprint = st.session_state.sprint_data
+        
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Sprint Name", sprint.get("name", "N/A"))
+        with col2:
+            st.metric("State", sprint.get("state", "N/A"))
+        with col3:
+            st.metric("Start Date", sprint.get("startDate", "N/A")[:10] if sprint.get("startDate") else "N/A")
+        with col4:
+            st.metric("End Date", sprint.get("endDate", "N/A")[:10] if sprint.get("endDate") else "N/A")
+    
+    # Display issues table
+    if st.session_state.issues_data:
+        st.subheader(f"Stories ({len(st.session_state.issues_data)} total)")
+        
+        # Prepare data for display
+        issues_list = []
+        for issue in st.session_state.issues_data:
+            fields = issue.get("fields", {})
+            issues_list.append({
+                "Key": issue.get("key", ""),
+                "Type": (fields.get("issuetype") or {}).get("name", ""),
+                "Summary": fields.get("summary", ""),
+                "Status": (fields.get("status") or {}).get("name", ""),
+                "Priority": (fields.get("priority") or {}).get("name", "N/A"),
+                "Assignee": (fields.get("assignee") or {}).get("displayName", "Unassigned")
+            })
+        
+        df = pd.DataFrame(issues_list)
+
+        # Add filters
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            filter_type = st.multiselect(
+                "Filter by Type",
+                options=df["Type"].unique().tolist(),
+                default=df["Type"].unique().tolist()
+            )
+
+        with col2:
+            filter_status = st.multiselect(
+                "Filter by Status",
+                options=df["Status"].unique().tolist(),
+                default=df["Status"].unique().tolist()
+            )
+
+        with col3:
+            filter_priority = st.multiselect(
+                "Filter by Priority",
+                options=df["Priority"].unique().tolist(),
+                default=df["Priority"].unique().tolist()
+            )
+
+        # Apply filters
+        filtered_df = df[
+            (df["Type"].isin(filter_type)) &
+            (df["Status"].isin(filter_status)) &
+            (df["Priority"].isin(filter_priority))
+        ]
+
+        # Display table with clickable rows
+        st.dataframe(
+            filtered_df,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Key": st.column_config.TextColumn("Issue Key", width="small"),
+                "Type": st.column_config.TextColumn("Type", width="small"),
+                "Summary": st.column_config.TextColumn("Summary", width="large"),
+                "Status": st.column_config.TextColumn("Status", width="small"),
+                "Priority": st.column_config.TextColumn("Priority", width="small"),
+                "Assignee": st.column_config.TextColumn("Assignee", width="medium"),
+            }
+        )
+
+        st.info(f" Showing {len(filtered_df)} of {len(df)} stories")
+
+
+def display_issue_details_section(jira_service: JiraService):
+    """Display issue details section"""
+    st.header(" Story Details")
+
+    st.info("**Tip:** Enter the full issue key including the project prefix (e.g., AGRDIG-3206)")
+
+    col1, col2 = st.columns([2, 1])
+
+    with col1:
+        issue_key = st.text_input(
+            "Issue Key",
+            placeholder="e.g., AGRDIG-3206",
+            help="Enter the full issue key including project prefix (e.g., AGRDIG-3206)"
+        )
+
+    with col2:
+        st.write("")  # Spacing
+        st.write("")  # Spacing
+        fetch_issue = st.button("Fetch Story Details", type="primary")
+
+    if fetch_issue and issue_key:
+        with st.spinner("Fetching issue details..."):
+            try:
+                # Validate issue key format
+                issue_key = issue_key.strip()
+                if not issue_key:
+                    st.error("Please enter an issue key")
+                else:
+                    # Fetch all fields to ensure we get custom fields like acceptance criteria
+                    issue_data = jira_service.get_issue(
+                        issue_key,
+                        fields=None,  # None means fetch all fields
+                        expand=["renderedFields"]
+                    )
+                    st.session_state.selected_issue = issue_data
+                    st.success(f"Fetched details for {issue_key}")
+
+            except Exception as e:
+                error_msg = str(e)
+                if "404" in error_msg:
+                    st.error(f"Issue not found: '{issue_key}'. Please check the issue key format (e.g., AGRDIG-3206)")
+                elif "401" in error_msg or "403" in error_msg:
+                    st.error(f"Authentication failed. Please check your Jira credentials.")
+                else:
+                    st.error(f"Error fetching issue: {error_msg}")
+
+    # Display issue details
+    if st.session_state.selected_issue:
+        issue = st.session_state.selected_issue
+        fields = issue.get("fields", {})
+
+        # Header section
+        col1, col2, col3 = st.columns([2, 1, 1])
+        with col1:
+            st.subheader(f"{issue.get('key', '')} - {fields.get('summary', '')}")
+        with col2:
+            status_name = (fields.get("status") or {}).get("name", "")
+            st.markdown(f"**Status:** :blue[{status_name}]")
+        with col3:
+            priority_name = (fields.get("priority") or {}).get("name", "N/A")
+            st.markdown(f"**Priority:** :orange[{priority_name}]")
+
+        st.divider()
+
+        # Metadata section
+        col1, col2, col3, col4 = st.columns(4)
+        with col1:
+            st.metric("Type", (fields.get("issuetype") or {}).get("name", "N/A"))
+        with col2:
+            st.metric("Reporter", (fields.get("reporter") or {}).get("displayName", "N/A"))
+        with col3:
+            st.metric("Assignee", (fields.get("assignee") or {}).get("displayName", "Unassigned"))
+        with col4:
+            created = fields.get("created", "")
+            st.metric("Created", created[:10] if created else "N/A")
+
+        st.divider()
+
+        # Description section
+        st.subheader("Description")
+        description = fields.get("description")
+        if description:
+            # Check if it's ADF (Atlassian Document Format)
+            if isinstance(description, dict):
+                # Parse ADF to readable text
+                parsed_description = parse_adf_to_text(description)
+                st.markdown(parsed_description)
+            else:
+                st.markdown(description)
+        else:
+            st.info("No description available")
+
+        st.divider()
+
+        # Acceptance Criteria
+        st.subheader("Acceptance Criteria")
+
+        # Get rendered and raw fields
+        rendered_fields = issue.get("renderedFields", {})
+        acceptance_criteria_rendered = None
+        acceptance_criteria = None
+        ac_field_name = None
+
+        # Find acceptance criteria field by looking for ADF fields with bullet lists
+        # Strategy: Find all ADF fields, parse them, and identify which one has AC content
+
+        # Skip these fields (not AC)
+        skip_fields = ["attachment", "customfield_10223", "description"]
+
+        potential_ac_fields = []
+
+        for key in fields.keys():
+            # Skip known non-AC fields
+            if key.lower() in [f.lower() for f in skip_fields]:
+                continue
+
+            field_value = fields[key]
+
+            # Look for ADF format fields (type: "doc")
+            if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                # Try to parse and check if it has bullet list content
+                try:
+                    # Check if the ADF contains bulletList nodes
+                    content = field_value.get('content', [])
+                    has_bullet_list = False
+
+                    for node in content:
+                        if node.get('type') == 'bulletList':
+                            has_bullet_list = True
+                            break
+
+                    if has_bullet_list:
+                        # Parse to get text length
+                        parsed = parse_adf_to_text(field_value)
+                        if parsed and len(parsed.strip()) > 20:
+                            potential_ac_fields.append({
+                                'field_name': key,
+                                'content': field_value,
+                                'parsed': parsed,
+                                'length': len(parsed)
+                            })
+                except:
+                    continue
+
+        # Use the longest ADF field with bullet lists as AC
+        if potential_ac_fields:
+            # Sort by length (longest first) - AC is usually substantial
+            potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
+            best_match = potential_ac_fields[0]
+
+            ac_field_name = best_match['field_name']
+            acceptance_criteria = best_match['content']
+            if ac_field_name in rendered_fields:
+                acceptance_criteria_rendered = rendered_fields[ac_field_name]
+
+        # Debug: Show what field was found (only in debug mode)
+        # Uncomment this section if you need to debug field detection
+        # if ac_field_name:
+        #     with st.expander("Debug: Field Information", expanded=False):
+        #         st.write(f"**Field Name:** `{ac_field_name}`")
+        #         st.write(f"**Has Rendered Version:** {acceptance_criteria_rendered is not None}")
+        #         st.write(f"**Has Raw Version:** {acceptance_criteria is not None}")
+        # Display acceptance criteria
+        has_criteria = False
+
+        # FIRST: Check if we have rendered HTML/text version (this is the best)
+        if acceptance_criteria_rendered and isinstance(acceptance_criteria_rendered, str):
+            # Strip HTML tags to check if there's actual content
+            import re
+            clean_text = re.sub('<[^<]+?>', '', acceptance_criteria_rendered)
+            if clean_text.strip():
+                has_criteria = True
+                st.markdown(acceptance_criteria_rendered, unsafe_allow_html=True)
+            else:
+                # Rendered version is empty HTML
+                acceptance_criteria_rendered = None
+
+        # If no rendered version or it was empty, parse raw data
+        if not has_criteria and acceptance_criteria:
+            has_criteria = True
+            # Handle raw field formats
+            if isinstance(acceptance_criteria, dict):
+                # Check if it's empty dict
+                if not acceptance_criteria:
+                    st.info("Acceptance criteria field is empty")
+                else:
+                    # Check if it's ADF format (has 'type' and 'version' keys)
+                    if 'type' in acceptance_criteria and acceptance_criteria.get('type') == 'doc':
+                        # Parse ADF format
+                        try:
+                            parsed_ac = parse_adf_to_text(acceptance_criteria)
+                            if parsed_ac and parsed_ac.strip():
+                                st.markdown(parsed_ac)
+                            else:
+                                # Parser returned empty
+                                st.warning("ADF parser returned empty content")
+                                with st.expander("Debug: View raw ADF structure"):
+                                    st.json(acceptance_criteria)
+                        except Exception as e:
+                            st.error(f"Error parsing ADF: {str(e)}")
+                            with st.expander("Debug: View raw ADF structure"):
+                                st.json(acceptance_criteria)
+                    else:
+                        # Not ADF, might be a simple dict with value
+                        if 'value' in acceptance_criteria:
+                            st.markdown(acceptance_criteria['value'])
+                        else:
+                            # Unknown dict format
+                            with st.expander("Unknown format. Click to see raw data"):
+                                st.json(acceptance_criteria)
+            elif isinstance(acceptance_criteria, list):
+                # Check if list is empty
+                if not acceptance_criteria:
+                    st.info("Acceptance criteria field is empty")
+                else:
+                    # Handle list format - common for custom fields with options
+                    criteria_items = []
+                    for item in acceptance_criteria:
+                        if isinstance(item, dict):
+                            # Check for 'value' field (common in Jira custom fields)
+                            if 'value' in item:
+                                criteria_items.append(item['value'])
+                            # Check for 'name' field
+                            elif 'name' in item:
+                                criteria_items.append(item['name'])
+                            # Try to parse as ADF
+                            else:
+                                parsed_item = parse_adf_to_text(item)
+                                if parsed_item and parsed_item.strip():
+                                    criteria_items.append(parsed_item)
+                        elif isinstance(item, str):
+                            criteria_items.append(item)
+
+                    # Display the extracted criteria
+                    if criteria_items:
+                        # Display as bullet points like in Jira
+                        for criterion in criteria_items:
+                            st.markdown(f"• {criterion}")
+                    else:
+                        st.info("No acceptance criteria content found")
+            elif isinstance(acceptance_criteria, str):
+                # Handle string format
+                if acceptance_criteria.strip():
+                    st.markdown(acceptance_criteria)
+                else:
+                    st.info("Acceptance criteria field is empty")
+            else:
+                # Unknown format - display as-is
+                st.write(acceptance_criteria)
+
+        if not has_criteria:
+            st.info("No acceptance criteria found in this story.")
+
+        st.divider()
+
+        # Additional metadata
+        with st.expander("Additional Information"):
+            col1, col2 = st.columns(2)
+
+            with col1:
+                labels = fields.get("labels", [])
+                if labels:
+                    st.write("**Labels:**")
+                    st.write(", ".join([f"`{label}`" for label in labels]))
+                else:
+                    st.write("**Labels:** None")
+
+            with col2:
+                components = fields.get("components", [])
+                if components:
+                    st.write("**Components:**")
+                    st.write(", ".join([f"`{comp.get('name', '')}`" for comp in components]))
+                else:
+                    st.write("**Components:** None")
+
+
+def display_label_search_section(jira_service: JiraService):
+    """Display label search section"""
+    st.header("Search by Label")
+
+    st.info("Tip: Enter a label name to find all stories with that label (e.g., 'Luxe')")
+
+    col1, col2 = st.columns([2, 1])
+
+    with col1:
+        label_name = st.text_input(
+            "Label Name",
+            placeholder="e.g., Luxe",
+            help="Enter the label name to search for stories"
+        )
+
+    with col2:
+        st.write("")  # Spacing
+        col2a, col2b = st.columns(2)
+        with col2a:
+            search_label = st.button("Search by Label", type="primary", use_container_width=True)
+        with col2b:
+            if st.button("Clear Search", use_container_width=True):
+                # Clear all search-related session state
+                for key in list(st.session_state.keys()):
+                    if 'label_search' in key or 'label_' in key:
+                        del st.session_state[key]
+                st.rerun()
+
+    # Advanced options
+    with st.expander("Advanced Options", expanded=False):
+        col1, col2 = st.columns(2)
+        with col1:
+            all_issue_types = ["Story", "Bug", "Task", "Epic", "Sub-task", "Sub-bug", "Test Execution", "Test", "Subtask"]
+            issue_type_filter = st.multiselect(
+                "Issue Type (for JQL search)",
+                options=all_issue_types,
+                default=all_issue_types,  # Default to ALL types
+                help="Select which issue types to include in the search. Default is ALL types."
+            )
+        with col2:
+            # Force default to 500
+            if 'max_results_label_search' not in st.session_state:
+                st.session_state.max_results_label_search = 500
+
+            max_results = st.slider(
+                "Max Results",
+                min_value=10,
+                max_value=1000,
+                value=st.session_state.max_results_label_search,
+                step=50,
+                key="max_results_slider",
+                help="Maximum number of results to retrieve (higher values may take longer)"
+            )
+
+            # Update session state
+            st.session_state.max_results_label_search = max_results
+
+    # Initialize session state for label search results
+    if 'label_search_results' not in st.session_state:
+        st.session_state.label_search_results = None
+
+    if search_label and label_name:
+        with st.spinner(f"Searching for stories with label '{label_name}'..."):
+            try:
+                # Clean the label name
+                label_query = label_name.strip()
+
+                # Try direct API call to debug
+                import requests
+                from requests.auth import HTTPBasicAuth
+
+                # Build JQL query
+                jql_parts = [f'labels = "{label_query}"']
+                if issue_type_filter:
+                    types_str = ', '.join([f'"{t}"' for t in issue_type_filter])
+                    jql_parts.append(f'issuetype IN ({types_str})')
+                jql = " AND ".join(jql_parts) + " ORDER BY created DESC"
+
+
+
+                # Use POST method with /rest/api/3/search/jql endpoint
+                url = f"{jira_service.base_url}/rest/api/3/search/jql"
+                headers = {
+                    "Accept": "application/json",
+                    "Content-Type": "application/json"
+                }
+                auth = HTTPBasicAuth(jira_service.email, jira_service.api_token)
+
+                # Fetch ALL results using pagination with nextPageToken
+                all_issues = []
+                batch_size = 100  # Jira Cloud hard limit
+                next_page_token = None
+
+                while True:
+                    # Build request body for POST
+                    payload = {
+                        "jql": jql,
+                        "maxResults": batch_size,
+                        "fields": ["summary", "status", "assignee", "priority", "issuetype", "labels", "created"]
+                    }
+
+                    # Add nextPageToken for subsequent requests
+                    if next_page_token:
+                        payload["nextPageToken"] = next_page_token
+
+                    response = requests.post(url, headers=headers, auth=auth, json=payload, timeout=30)
+                    response.raise_for_status()
+                    batch_results = response.json()
+
+                    batch_issues = batch_results.get("issues", [])
+
+                    if not batch_issues or len(batch_issues) == 0:
+                        # No more results
+                        break
+
+                    all_issues.extend(batch_issues)
+
+                    # Check if we've reached max_results limit
+                    if len(all_issues) >= max_results:
+                        break
+
+                    # Get next page token
+                    next_page_token = batch_results.get("nextPageToken")
+
+                    # If no next page token, we've got all results
+                    if not next_page_token:
+                        break
+
+                issues = all_issues
+                total = len(all_issues)  # Since the new API doesn't return total, use actual count
+                st.success(f"Retrieved {len(all_issues)} issues")
+
+                # Store results in session state
+                st.session_state.label_search_results = {
+                    'issues': issues,
+                    'total': total,
+                    'label_name': label_name,
+                    'max_results': max_results
+                }
+
+            except Exception as e:
+                error_msg = str(e)
+                if "400" in error_msg:
+                    st.error(f"Invalid label name or JQL query. Please check the label name.")
+                elif "401" in error_msg or "403" in error_msg:
+                    st.error(f"Authentication failed. Please check your Jira credentials.")
+                elif "404" in error_msg:
+                    st.error(f"Endpoint not found. Your Jira instance may not support this API.")
+                else:
+                    st.error(f"Error searching by label: {error_msg}")
+
+    # Display results from session state (persists across reruns)
+    if st.session_state.label_search_results:
+        issues = st.session_state.label_search_results['issues']
+        total = st.session_state.label_search_results['total']
+        label_name = st.session_state.label_search_results['label_name']
+
+        if issues:
+                    # Display results in a table
+                    results_list = []
+                    for issue in issues:
+                        fields = issue.get("fields", {})
+                        results_list.append({
+                            "Key": issue.get("key", ""),
+                            "Type": (fields.get("issuetype") or {}).get("name", ""),
+                            "Summary": fields.get("summary", ""),
+                            "Status": (fields.get("status") or {}).get("name", ""),
+                            "Priority": (fields.get("priority") or {}).get("name", "N/A"),
+                            "Assignee": (fields.get("assignee") or {}).get("displayName", "Unassigned"),
+                            "Labels": ", ".join(fields.get("labels", []))
+                        })
+
+                    df = pd.DataFrame(results_list)
+
+                    # Store data in session state to persist across reruns
+                    st.session_state['label_search_df'] = df
+
+                    # Add filters with unique keys
+                    st.subheader("Filter Results")
+                    col1, col2, col3 = st.columns(3)
+
+                    with col1:
+                        all_types = sorted(df["Type"].unique().tolist())
+                        filter_type = st.multiselect(
+                            "Filter by Type",
+                            options=all_types,
+                            key=f"label_type_filter_{label_name}",
+                            placeholder="All Types"
+                        )
+
+                    with col2:
+                        all_statuses = sorted(df["Status"].unique().tolist())
+                        filter_status = st.multiselect(
+                            "Filter by Status",
+                            options=all_statuses,
+                            key=f"label_status_filter_{label_name}",
+                            placeholder="All Statuses"
+                        )
+
+                    with col3:
+                        all_priorities = sorted(df["Priority"].unique().tolist())
+                        filter_priority = st.multiselect(
+                            "Filter by Priority",
+                            options=all_priorities,
+                            key=f"label_priority_filter_{label_name}",
+                            placeholder="All Priorities"
+                        )
+
+                    # Show active filters as chips
+                    active_filters = []
+                    if len(filter_type) > 0:
+                        active_filters.extend([f"Type: {t}" for t in filter_type])
+                    if len(filter_status) > 0:
+                        active_filters.extend([f"Status: {s}" for s in filter_status])
+                    if len(filter_priority) > 0:
+                        active_filters.extend([f"Priority: {p}" for p in filter_priority])
+
+                    if active_filters:
+                        st.write("**Active Filters:**")
+                        # Display as a formatted string with badges
+                        filter_text = " • ".join(active_filters)
+                        st.info(f"{filter_text}")
+
+                        # Add clear all filters button
+                        if st.button("Clear All Filters", key="clear_filters_label"):
+                            # Clear session state keys for filters
+                            for key in [f"label_type_filter_{label_name}",
+                                       f"label_status_filter_{label_name}",
+                                       f"label_priority_filter_{label_name}"]:
+                                if key in st.session_state:
+                                    del st.session_state[key]
+                            st.rerun()
+
+                    # Apply filters - if list is empty, don't filter
+                    filtered_df = df.copy()
+
+                    if len(filter_type) > 0:
+                        filtered_df = filtered_df[filtered_df["Type"].isin(filter_type)]
+
+                    if len(filter_status) > 0:
+                        filtered_df = filtered_df[filtered_df["Status"].isin(filter_status)]
+
+                    if len(filter_priority) > 0:
+                        filtered_df = filtered_df[filtered_df["Priority"].isin(filter_priority)]
+
+                    # Display filtered table
+                    st.dataframe(
+                        filtered_df,
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Key": st.column_config.TextColumn("Issue Key", width="small"),
+                            "Type": st.column_config.TextColumn("Type", width="small"),
+                            "Summary": st.column_config.TextColumn("Summary", width="large"),
+                            "Status": st.column_config.TextColumn("Status", width="small"),
+                            "Priority": st.column_config.TextColumn("Priority", width="small"),
+                            "Assignee": st.column_config.TextColumn("Assignee", width="medium"),
+                            "Labels": st.column_config.TextColumn("Labels", width="medium"),
+                        }
+                    )
+
+                    st.info(f"Showing {len(filtered_df)} of {len(df)} results")
+
+                    # Export option
+                    if st.button("Export to CSV"):
+                        csv = filtered_df.to_csv(index=False)
+                        st.download_button(
+                            label="Download CSV",
+                            data=csv,
+                            file_name=f"jira_stories_label_{label_name}.csv",
+                            mime="text/csv"
+                        )
+        else:
+            st.warning(f"No issues found with label '{label_name}'")
+
+
+def display_search_section(jira_service: JiraService):
+    """Display advanced search section"""
+    st.header("Advanced Search")
+
+    with st.expander("JQL Search", expanded=False):
+        st.write("Use JQL (Jira Query Language) to search for issues")
+
+        # Common JQL templates
+        jql_templates = {
+            "All Stories in Current Sprint": "sprint in openSprints() AND type = Story",
+            "My Open Issues": "assignee = currentUser() AND status != Done",
+            "Recently Updated": "updated >= -7d ORDER BY updated DESC",
+            "High Priority Bugs": "type = Bug AND priority = High",
+            "Custom Query": ""
+        }
+
+        template_choice = st.selectbox(
+            "Select JQL Template",
+            options=list(jql_templates.keys()),
+            index=0
+        )
+
+        jql_query = st.text_area(
+            "JQL Query",
+            value=jql_templates[template_choice],
+            height=100,
+            help="Enter your JQL query. Learn more: https://www.atlassian.com/software/jira/guides/jql"
+        )
+
+        max_results = st.slider("Max Results", min_value=10, max_value=100, value=50, step=10)
+
+        if st.button("Search", type="primary"):
+            if jql_query:
+                with st.spinner("Searching..."):
+                    try:
+                        search_results = jira_service.search_issues(
+                            jql=jql_query,
+                            max_results=max_results,
+                            fields=["summary", "status", "assignee", "priority", "issuetype"]
+                        )
+
+                        issues = search_results.get("issues", [])
+                        st.success(f"Found {len(issues)} issues")
+
+                        if issues:
+                            # Display results in a table
+                            results_list = []
+                            for issue in issues:
+                                fields = issue.get("fields", {})
+                                results_list.append({
+                                    "Key": issue.get("key", ""),
+                                    "Type": (fields.get("issuetype") or {}).get("name", ""),
+                                    "Summary": fields.get("summary", ""),
+                                    "Status": (fields.get("status") or {}).get("name", ""),
+                                    "Priority": (fields.get("priority") or {}).get("name", "N/A"),
+                                    "Assignee": (fields.get("assignee") or {}).get("displayName", "Unassigned")
+                                })
+
+                            df = pd.DataFrame(results_list)
+                            st.dataframe(df, use_container_width=True, hide_index=True)
+
+                    except Exception as e:
+                        st.error(f"Search failed: {str(e)}")
+            else:
+                st.warning("Please enter a JQL query")
+
+
+def main():
+    """Main application function"""
+    st.title("Jira Test Case Generator")
+    st.markdown("---")
+
+    # Initialize session state
+    initialize_session_state()
+
+    # Setup Jira connection
+    is_connected = setup_jira_connection()
+
+    if not is_connected:
+        st.info("Please configure Jira settings in the sidebar to get started")
+
+        # Instructions
+        st.markdown("""
+        ## Getting Started
+
+        1. **Configure Jira Connection**
+           - Enter your Jira base URL (e.g., `https://your-domain.atlassian.net`)
+           - Provide your email address
+           - Generate and enter an API token from [Atlassian Account Settings](https://id.atlassian.com/manage-profile/security/api-tokens)
+
+        2. **Fetch Sprint Stories**
+           - Enter a Sprint ID to view all stories in that sprint
+           - Use filters to narrow down the results
+
+        3. **View Story Details**
+           - Enter an issue key (e.g., PROJ-123) to view detailed information
+           - See title, description, and acceptance criteria
+
+        4. **Search by Label**
+           - Enter a label name (e.g., 'Luxe') to find all stories with that label
+           - Filter by issue type, status, and priority
+           - Export results to CSV
+
+        5. **Advanced Search**
+           - Use JQL queries for complex searches
+           - Choose from predefined templates or write custom queries
+
+        ---
+
+        ### Resources
+        - [Jira REST API Documentation](https://developer.atlassian.com/cloud/jira/platform/rest/v3/)
+        - [JQL Guide](https://www.atlassian.com/software/jira/guides/jql)
+        - [Generate API Token](https://id.atlassian.com/manage-profile/security/api-tokens)
+        """)
+        return
+
+    # Create tabs for different sections
+    tab1, tab2, tab3, tab4 = st.tabs(["Sprint Stories", "Story Details", "Search by Label", "Advanced Search"])
+
+    with tab1:
+        display_sprint_section(st.session_state.jira_service)
+
+    with tab2:
+        display_issue_details_section(st.session_state.jira_service)
+
+    with tab3:
+        display_label_search_section(st.session_state.jira_service)
+
+    with tab4:
+        display_search_section(st.session_state.jira_service)
+
+    # Footer
+    st.markdown("---")
+    st.caption("Jira Test Case Generator | Powered by Streamlit")
+
+
+if __name__ == "__main__":
+    main()
