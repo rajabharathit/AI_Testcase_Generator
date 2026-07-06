@@ -15,7 +15,11 @@ class Config:
     JIRA_BASE_URL = os.getenv('JIRA_BASE_URL', '')
     JIRA_EMAIL = os.getenv('JIRA_EMAIL', '')
     JIRA_API_TOKEN = os.getenv('JIRA_API_TOKEN', '')
-    
+
+    # Xray Cloud API Configuration
+    XRAY_CLIENT_ID = os.getenv('XRAY_CLIENT_ID', '')
+    XRAY_CLIENT_SECRET = os.getenv('XRAY_CLIENT_SECRET', '')
+
     # Azure OpenAI Configuration (for future use)
     AZURE_OPENAI_API_KEY = os.getenv('AZURE_OPENAI_API_KEY', '')
     AZURE_OPENAI_ENDPOINT = os.getenv('AZURE_OPENAI_ENDPOINT', '')
