@@ -17,6 +17,8 @@ st.set_page_config(
 )
 
 
+
+
 def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
     """
     Parse Atlassian Document Format (ADF) to readable text
@@ -613,122 +615,336 @@ def display_issue_details_section(jira_service: JiraService):
                     st.write("**Components:** None")
 
 
-def display_test_case_extraction_section(jira_service: JiraService):
-    """Display test case extraction section"""
-    st.header("📋 Extract Test Cases")
+def display_chromadb_viewer():
+    """Display ChromaDB stored test cases"""
+    st.header("📊 ChromaDB Test Cases Viewer")
 
-    st.info("**Tip:** Enter Test Set or Test Execution ID. Requires Xray API credentials configured in .env file.")
+    st.info("View and search test cases stored in ChromaDB")
 
-    story_key = st.text_input(
-        "Test Set / Test Execution ID",
-        placeholder="e.g., EAG-3174 (Test Set) or EAG-3208 (Test Execution)",
-        help="Enter the Test Set or Test Execution key"
-    )
+    try:
+        from chroma_storage import ChromaTestCaseStorage
 
-    # Manual input option
-    with st.expander("⚙️ Manual Input (if Xray API not configured)"):
-        st.write("**Manually specify test case keys:**")
-        test_keys_input = st.text_area(
-            "Test Case Keys (one per line)",
-            placeholder="EAG-3189\nEAG-3190\nEAG-3191\n...",
-            help="Enter test case keys manually",
-            height=100
-        )
+        storage = ChromaTestCaseStorage()
+        stats = storage.get_statistics()
 
-    fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", use_container_width=True)
+        # Display statistics
+        col1, col2 = st.columns(2)
 
-    if fetch_tests and story_key:
-        with st.spinner("Fetching test cases..."):
-            try:
-                from test_case_extractor import TestCaseExtractor
+        with col1:
+            st.metric("Total Test Cases in ChromaDB", stats['total_test_cases'])
 
-                extractor = TestCaseExtractor()
+        with col2:
+            st.metric("Collection Name", stats['collection_name'])
 
-                # Parse test case keys if provided (from manual input)
-                test_case_keys = None
+        # Add Clear ChromaDB button
+        if st.button("🗑️ Clear All ChromaDB Data", type="secondary"):
+            if st.session_state.get('confirm_clear'):
+                storage.collection.delete(ids=storage.collection.get()['ids'])
+                st.success("✅ All ChromaDB data cleared!")
+                st.session_state.confirm_clear = False
+                st.rerun()
+            else:
+                st.session_state.confirm_clear = True
+                st.warning("⚠️ Click again to confirm deletion of all data!")
 
-                # Check if manual keys were provided
-                if 'test_keys_input' in locals() and test_keys_input and test_keys_input.strip():
-                    test_case_keys = [key.strip() for key in test_keys_input.strip().split('\n') if key.strip()]
-                    st.info(f"📝 Using {len(test_case_keys)} manually provided test case keys")
-                else:
-                    st.info("🔍 Fetching test cases via Xray API...")
+        st.markdown("---")
 
-                # Fetch test cases
-                test_cases = extractor.get_linked_test_cases(story_key.strip(), test_case_keys)
+        # Get all test cases
+        if stats['total_test_cases'] > 0:
+            st.subheader("Stored Test Cases")
 
-                if test_cases:
-                    st.success(f"✅ Found {len(test_cases)} test cases for {story_key}")
+            all_cases = storage.get_all_test_cases()
 
-                    # Store in session state for export
-                    st.session_state.current_test_cases = test_cases
-                    st.session_state.current_test_execution = story_key.strip()
-                    st.session_state.current_test_keys = test_case_keys
+            # Display as table
+            df_list = []
+            for idx, case in enumerate(all_cases, 1):
+                metadata = case.get('metadata', {})
+                df_list.append({
+                    'S.No': idx,
+                    'Test Case ID': metadata.get('test_case_id', 'N/A'),
+                    'Title': metadata.get('title', 'N/A'),
+                    'Plan ID': metadata.get('plan_id', 'N/A'),
+                    'Steps': metadata.get('step_count', '0'),
+                    'Stored On': metadata.get('timestamp', 'N/A')[:10] if metadata.get('timestamp') else 'N/A'
+                })
 
-                    # Prepare data for display
-                    test_case_list = []
-                    for idx, test_case in enumerate(test_cases, 1):
-                        fields = test_case.get('fields', {})
-                        test_case_list.append({
-                            'Rank': idx,
-                            'Key': test_case.get('key', ''),
-                            'Summary': fields.get('summary', ''),
-                            'Test Type': (fields.get('issuetype') or {}).get('name', ''),
-                            'Status': (fields.get('status') or {}).get('name', ''),
-                        })
+            df = pd.DataFrame(df_list)
+            st.dataframe(df, use_container_width=True, height=400)
 
-                    # Display table
-                    import pandas as pd
-                    df = pd.DataFrame(test_case_list)
-                    st.dataframe(
-                        df,
-                        use_container_width=True,
-                        hide_index=True,
-                        column_config={
-                            "Rank": st.column_config.NumberColumn("Rank", width="small"),
-                            "Key": st.column_config.TextColumn("Key", width="small"),
-                            "Summary": st.column_config.TextColumn("Summary", width="large"),
-                            "Test Type": st.column_config.TextColumn("Test Type", width="small"),
-                            "Status": st.column_config.TextColumn("Status", width="small"),
-                        }
+            # Show document content for selected test case
+            st.markdown("---")
+            st.subheader("📄 View Test Case Details")
+
+            if all_cases:
+                selected_idx = st.selectbox(
+                    "Select a test case to view details:",
+                    range(len(all_cases)),
+                    format_func=lambda i: f"TC {all_cases[i]['metadata'].get('test_case_id')} - {all_cases[i]['metadata'].get('title', 'N/A')}"
+                )
+
+                if selected_idx is not None:
+                    selected_case = all_cases[selected_idx]
+                    st.markdown("**Full Test Case Content:**")
+                    st.text_area(
+                        "Document Content",
+                        value=selected_case.get('document', ''),
+                        height=400,
+                        disabled=True
                     )
 
-                    # Export to Excel button
-                    st.divider()
+            # Search functionality
+            st.markdown("---")
+            st.subheader("🔍 Semantic Search")
 
-                    try:
-                        test_exec = st.session_state.get('current_test_execution')
-                        test_keys = st.session_state.get('current_test_keys')
-                        test_cases_data = st.session_state.get('current_test_cases')
+            col1, col2 = st.columns([3, 1])
 
-                        if test_cases_data:
-                            output_file = extractor.export_to_excel(test_exec, test_keys)
+            with col1:
+                search_query = st.text_input(
+                    "Search Query",
+                    placeholder="e.g., login functionality, payment processing, order creation",
+                    help="Search test cases using natural language"
+                )
 
-                            # Read the Excel file
-                            with open(output_file, 'rb') as f:
-                                excel_data = f.read()
+            with col2:
+                st.write("")
+                st.write("")
+                search_button = st.button("Search", type="primary", use_container_width=True)
 
-                            # Provide immediate download button
-                            st.download_button(
-                                label="📥 Download Excel File",
-                                data=excel_data,
-                                file_name=f"{test_exec}_test_cases.xlsx",
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                type="primary",
-                                use_container_width=True
-                            )
-                            st.info(f"📊 Excel file ready with {len(test_cases_data)} test cases")
-                    except Exception as e:
-                        st.error(f"Error preparing Excel export: {str(e)}")
-                        import traceback
-                        st.code(traceback.format_exc())
+            if search_button and search_query:
+                with st.spinner("Searching..."):
+                    results = storage.search_test_cases(search_query, n_results=10)
+
+                    if results:
+                        st.success(f"✅ Found {len(results)} matching test cases")
+
+                        for idx, result in enumerate(results, 1):
+                            metadata = result.get('metadata', {})
+                            similarity = result.get('similarity_score', 0)
+
+                            with st.expander(f"#{idx} - TC {metadata.get('test_case_id')} - {metadata.get('title', 'N/A')} (Similarity: {similarity:.2%})"):
+                                st.markdown(f"**Test Case ID:** {metadata.get('test_case_id')}")
+                                st.markdown(f"**Title:** {metadata.get('title')}")
+                                st.markdown(f"**Plan ID:** {metadata.get('plan_id')}")
+                                st.markdown(f"**Steps:** {metadata.get('step_count')}")
+                                st.markdown("---")
+                                st.markdown("**Test Case Details:**")
+                                st.text(result.get('document', '')[:800] + "...")
+                    else:
+                        st.warning("No matching test cases found")
+
+            # Clear database option
+            st.markdown("---")
+            st.subheader("⚠️ Database Management")
+
+            if st.button("🗑️ Clear All Test Cases", type="secondary"):
+                if st.checkbox("I confirm I want to delete all test cases"):
+                    storage.clear_collection()
+                    st.success("✅ All test cases cleared from ChromaDB")
+                    st.rerun()
+        else:
+            st.info("No test cases stored in ChromaDB yet. Go to 'Azure DevOps Test Cases' tab to fetch and store test cases.")
+
+    except Exception as e:
+        st.error(f"Error accessing ChromaDB: {str(e)}")
+        import traceback
+        with st.expander("Error Details"):
+            st.code(traceback.format_exc())
+
+
+def display_azure_devops_section():
+    """Display Azure DevOps test case extraction section"""
+    st.header("Azure DevOps Test Cases")
+
+    # Display configuration
+    col1, col2 = st.columns([1, 1])
+
+    with col1:
+        st.write(f"**Organization:** {Config.AZURE_DEVOPS_ORG}")
+        st.write(f"**Project:** {Config.AZURE_DEVOPS_PROJECT}")
+
+    with col2:
+        try:
+            from chroma_storage import ChromaTestCaseStorage
+            chroma_storage = ChromaTestCaseStorage()
+            stats = chroma_storage.get_statistics()
+            st.metric("Test Cases in ChromaDB", stats['total_test_cases'])
+            st.markdown("[🔍 View ChromaDB Data](http://localhost:8501/ChromaDB_Viewer)")
+        except:
+            st.metric("Test Cases in ChromaDB", "N/A")
+
+    st.markdown("---")
+
+    st.write("💡 Enter the Test Plan ID to fetch all test cases from all suites (e.g., 1114820 or 1213317)")
+
+    # Input section
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        test_plan_id = st.text_input(
+            "Test Plan ID",
+            value="",
+            placeholder="1114820"
+        )
+
+    with col2:
+        st.write("")
+        fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", use_container_width=True)
+
+    if fetch_tests and test_plan_id:
+        with st.spinner("Fetching test cases..."):
+            try:
+                from azure_devops_client import AzureDevOpsClient
+
+                client = AzureDevOpsClient()
+                result = client.get_all_test_cases_from_plan(int(test_plan_id))
+
+                if result and result.get('test_cases'):
+                    test_cases = result['test_cases']
+                    total_suites = result.get('total_suites', 0)
+
+                    st.success(f"✅ Successfully fetched {len(test_cases)} test cases from {total_suites} test suites in Test Plan {int(test_plan_id)}")
+
+                    # Store in session state
+                    st.session_state.azure_test_cases = test_cases
+                    st.session_state.azure_plan_id = int(test_plan_id)
+                    st.session_state.azure_total_suites = total_suites
                 else:
-                    st.warning(f"No test cases found for {story_key}")
+                    st.warning("No test cases found in this Test Plan")
 
             except Exception as e:
-                st.error(f"Error fetching test cases: {str(e)}")
-    elif fetch_tests:
-        st.error("Please enter a Sub Test Execution ID")
+                st.error(f"❌ Error: {str(e)}")
+                import traceback
+                with st.expander("Error Details"):
+                    st.code(traceback.format_exc())
+
+    # Display results and options (outside the fetch block to persist)
+    if st.session_state.get('azure_test_cases'):
+        test_cases = st.session_state.azure_test_cases
+        test_plan_id = st.session_state.azure_plan_id
+        total_suites = st.session_state.get('azure_total_suites', 0)
+
+        # Summary metrics
+        st.markdown("---")
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            st.metric("Total Test Suites", total_suites)
+
+        with col2:
+            st.metric("Total Test Cases", len(test_cases))
+
+        with col3:
+            total_steps = sum(tc.get('step_count', 0) for tc in test_cases)
+            st.metric("Total Steps", total_steps)
+
+        # Display test cases table
+        st.markdown("---")
+        st.subheader("Test Cases Overview")
+
+        df_list = []
+        for idx, tc in enumerate(test_cases, start=1):
+            df_list.append({
+                'S.No': idx,
+                'ID': tc.get('id'),
+                'Title': tc.get('title'),
+                'Steps': tc.get('step_count')
+            })
+
+        df = pd.DataFrame(df_list)
+        st.dataframe(df, use_container_width=True, height=400)
+
+        # Export and Storage options
+        st.markdown("---")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            if st.button("📥 Export to Excel", type="primary", use_container_width=True):
+                with st.spinner("Generating Excel file..."):
+                    try:
+                        from azure_devops_client import AzureDevOpsClient
+                        client = AzureDevOpsClient()
+                        excel_file = client.export_to_excel(test_cases)
+
+                        with open(excel_file, 'rb') as f:
+                            excel_data = f.read()
+
+                        from datetime import datetime
+                        st.download_button(
+                            label="⬇️ Download Excel File",
+                            data=excel_data,
+                            file_name=f"test_cases_plan_{test_plan_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            use_container_width=True
+                        )
+                        st.success("✅ Excel file ready for download!")
+                    except Exception as e:
+                        st.error(f"❌ Error generating Excel: {str(e)}")
+                        import traceback
+                        with st.expander("Error Details"):
+                            st.code(traceback.format_exc())
+
+        with col2:
+            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True):
+                try:
+                    from chroma_storage import ChromaTestCaseStorage
+                    chroma_storage = ChromaTestCaseStorage()
+
+                    with st.spinner("Checking for duplicates..."):
+                        # Check for duplicates first
+                        check_result = chroma_storage.check_duplicates(test_cases, test_plan_id)
+                        new_cases = check_result['new_cases']
+                        modified_cases = check_result['modified_cases']
+                        duplicates = check_result['duplicates']
+
+                    # Store check result in session state to persist
+                    st.session_state.chroma_check_result = f"✓ New test cases: {len(new_cases)} | Modified: {len(modified_cases)} | Duplicates (no changes): {len(duplicates)}"
+
+                    # Ask user what to do if there are modified cases
+                    if modified_cases and not st.session_state.get('update_confirmed'):
+                        st.warning(f"⚠️ {len(modified_cases)} test case(s) already exist with different steps!")
+
+                        col_a, col_b = st.columns(2)
+
+                        with col_a:
+                            if st.button("🔄 Update Existing", type="primary", use_container_width=True, key="update_btn"):
+                                st.session_state.update_confirmed = True
+                                st.session_state.update_mode = True
+                                st.rerun()
+
+                        with col_b:
+                            if st.button("⏭️ Skip Modified", type="secondary", use_container_width=True, key="skip_btn"):
+                                st.session_state.update_confirmed = True
+                                st.session_state.update_mode = False
+                                st.rerun()
+
+                    else:
+                        # Store based on user choice or if no modified cases
+                        with st.spinner("Storing in ChromaDB..."):
+                            update_mode = st.session_state.get('update_mode', False)
+                            result = chroma_storage.store_test_cases(test_cases, test_plan_id, update_existing=update_mode)
+
+                        # Reset session state
+                        st.session_state.update_confirmed = False
+                        st.session_state.update_mode = False
+
+                        # Update result message based on what was actually stored
+                        total_stored = result['added'] + result['updated']
+                        if total_stored > 0:
+                            st.session_state.chroma_check_result = f"✅ Successfully stored! Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
+                            st.balloons()
+                        else:
+                            st.session_state.chroma_check_result = f"ℹ️ Not stored - All test cases already exist. Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
+
+                        # Force rerun to refresh ChromaDB count
+                        st.rerun()
+
+                except Exception as e:
+                    st.error(f"❌ Error: {str(e)}")
+
+    # Display persistent check result message OUTSIDE columns (below buttons, above table)
+    if st.session_state.get('chroma_check_result'):
+        st.success(st.session_state.chroma_check_result)
 
 
 def display_label_search_section(jira_service: JiraService):
@@ -1127,7 +1343,7 @@ def main():
     tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "Sprint Stories",
         "Story Details",
-        "Extract Test Cases",
+        "Azure DevOps Test Cases",
         "Search by Label",
         "Advanced Search"
     ])
@@ -1139,7 +1355,7 @@ def main():
         display_issue_details_section(st.session_state.jira_service)
 
     with tab3:
-        display_test_case_extraction_section(st.session_state.jira_service)
+        display_azure_devops_section()
 
     with tab4:
         display_label_search_section(st.session_state.jira_service)

@@ -20,6 +20,11 @@ class Config:
     XRAY_CLIENT_ID = os.getenv('XRAY_CLIENT_ID', '')
     XRAY_CLIENT_SECRET = os.getenv('XRAY_CLIENT_SECRET', '')
 
+    # Azure DevOps Configuration
+    AZURE_DEVOPS_ORG = os.getenv('AZURE_DEVOPS_ORG', '')
+    AZURE_DEVOPS_PROJECT = os.getenv('AZURE_DEVOPS_PROJECT', '')
+    AZURE_DEVOPS_PAT = os.getenv('AZURE_DEVOPS_PAT', '')
+
     # Azure OpenAI Configuration (for future use)
     AZURE_OPENAI_API_KEY = os.getenv('AZURE_OPENAI_API_KEY', '')
     AZURE_OPENAI_ENDPOINT = os.getenv('AZURE_OPENAI_ENDPOINT', '')

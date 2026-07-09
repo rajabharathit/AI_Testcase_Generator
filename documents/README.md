@@ -57,8 +57,8 @@ Create a `.env` file in the project root:
 # Jira Configuration
 JIRA_BASE_URL=https://your-company.atlassian.net
 JIRA_EMAIL=your-email@company.com
-JIRA_API_TOKEN=your-jira-api-token
 
+JIRA_API_TOKEN=your-jira-api-token
 # Azure OpenAI Configuration (for future use)
 AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
 AZURE_OPENAI_API_KEY=your-azure-openai-key
