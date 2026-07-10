@@ -103,6 +103,7 @@ try:
 
             tc_id = metadata.get('test_case_id', 'N/A')
             title = metadata.get('title', 'N/A')
+            story_key = metadata.get('story_key', '')  # Get story key from metadata
 
             # Parse the document to extract steps - exact format from ChromaDB
             # Format: Step #: X\nAction: YYY\nExpected Result: ZZZ\n\n
@@ -119,6 +120,7 @@ try:
                     if current_step is not None:
                         all_table_rows.append({
                             'RecID': rec_id if is_first_step else '',
+                            'Story ID': story_key if is_first_step else '',
                             'Test Case ID': tc_id if is_first_step else '',
                             'Title': title if is_first_step else '',
                             'Step #': current_step,
@@ -142,6 +144,7 @@ try:
             if current_step is not None:
                 all_table_rows.append({
                     'RecID': rec_id if is_first_step else '',
+                    'Story ID': story_key if is_first_step else '',
                     'Test Case ID': tc_id if is_first_step else '',
                     'Title': title if is_first_step else '',
                     'Step #': current_step,
@@ -185,6 +188,11 @@ try:
                 "RecID": st.column_config.TextColumn(
                     "RecID",
                     help="Record ID",
+                    width="small"
+                ),
+                "Story ID": st.column_config.TextColumn(
+                    "Story ID",
+                    help="JIRA Story Key",
                     width="small"
                 ),
                 "Test Case ID": st.column_config.TextColumn(

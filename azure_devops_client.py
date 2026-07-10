@@ -217,7 +217,7 @@ class AzureDevOpsClient:
             'execution_time': total_time
         }
 
-    def export_to_excel(self, test_cases: List[Dict], output_file: str = None) -> str:
+    def export_to_excel(self, test_cases: List[Dict], output_file: str = None, story_id: str = None) -> str:
         """Export test cases with steps to Excel"""
         import pandas as pd
         from datetime import datetime
@@ -236,6 +236,7 @@ class AzureDevOpsClient:
             if not steps:
                 rows.append({
                     'RecID': tc_idx,
+                    'Story ID': story_id if story_id else '',
                     'Test Case ID': tc_id,
                     'Title': title,
                     'Step #': 'N/A',
@@ -247,6 +248,7 @@ class AzureDevOpsClient:
                     is_first_step = (step_idx == 0)
                     rows.append({
                         'RecID': tc_idx if is_first_step else '',
+                        'Story ID': story_id if (story_id and is_first_step) else '',
                         'Test Case ID': tc_id if is_first_step else '',
                         'Title': title if is_first_step else '',
                         'Step #': step.get('Step'),
@@ -256,7 +258,7 @@ class AzureDevOpsClient:
 
             # Add blank row between test cases
             if tc_idx < len(test_cases):
-                rows.append({k: '' for k in ['RecID', 'Test Case ID', 'Title', 'Step #', 'Action', 'Expected Result']})
+                rows.append({k: '' for k in ['RecID', 'Story ID', 'Test Case ID', 'Title', 'Step #', 'Action', 'Expected Result']})
 
         df = pd.DataFrame(rows)
 

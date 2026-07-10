@@ -49,7 +49,7 @@ streamlit run app_azure.py
 ### Step 1: Enter Test Plan ID
 
 1. Open the application in your browser
-2. Enter the **Azure Test Plan ID** (e.g., `1114820`)
+2. Enter the **Azure Test Plan ID** (e.g., `1114820`,)
 3. Click **"🔍 Fetch Test Cases"**
 
 ### Step 2: Export or Store

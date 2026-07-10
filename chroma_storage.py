@@ -269,6 +269,141 @@ class ChromaTestCaseStorage:
             'collection_name': self.collection.name
         }
     
+    def store_test_cases_with_story(self, test_cases: List[Dict], test_plan_id: int,
+                                    test_suite_id: str, story_key: str, story_title: str,
+                                    update_existing: bool = False) -> Dict:
+        """
+        Store test cases with JIRA story mapping
+
+        Args:
+            test_cases: List of test case dictionaries with steps
+            test_plan_id: Azure DevOps Test Plan ID
+            test_suite_id: Azure DevOps Test Suite ID
+            story_key: JIRA story key (e.g., 'EAG-3010')
+            story_title: JIRA story title
+            update_existing: If True, update existing test cases
+
+        Returns:
+            Dictionary with storage statistics
+        """
+        print(f"\n{'='*80}")
+        print(f"📦 Storing Test Cases with Story Mapping")
+        print(f"   Story: {story_key} - {story_title}")
+        print(f"   Test Plan: {test_plan_id}, Test Suite: {test_suite_id}")
+        print(f"   Total test cases: {len(test_cases)}")
+        print(f"{'='*80}\n")
+
+        # Check for duplicates
+        check_result = self.check_duplicates(test_cases, test_plan_id)
+        duplicates = check_result['duplicates']
+        new_cases = check_result['new_cases']
+        modified_cases = check_result['modified_cases']
+
+        print(f"✓ New test cases: {len(new_cases)}")
+        print(f"✓ Modified test cases: {len(modified_cases)}")
+        print(f"✓ Duplicates (no changes): {len(duplicates)}")
+
+        # Prepare documents, metadata, and IDs
+        documents = []
+        metadatas = []
+        ids = []
+
+        # Add new test cases
+        for tc in new_cases:
+            tc_id = str(tc.get('id'))
+            title = tc.get('title', 'No title')
+
+            doc_text = self._generate_document_text(tc, test_plan_id)
+
+            documents.append(doc_text)
+            metadatas.append({
+                "test_case_id": tc_id,
+                "title": title,
+                "plan_id": str(test_plan_id),
+                "suite_id": str(test_suite_id),
+                "story_key": story_key,
+                "story_title": story_title,
+                "step_count": str(len(tc.get('steps', []))),
+                "stored_at": datetime.now().isoformat()
+            })
+            ids.append(f"tc_{tc_id}_{test_plan_id}")
+
+        # Add modified cases if update_existing is True
+        if update_existing and modified_cases:
+            print(f"\n🔄 Updating {len(modified_cases)} modified test cases...")
+
+            # Delete existing versions
+            for tc in modified_cases:
+                tc_id = str(tc.get('id'))
+                existing_id = f"tc_{tc_id}_{test_plan_id}"
+                try:
+                    self.collection.delete(ids=[existing_id])
+                except:
+                    pass  # ID might not exist
+
+            # Add updated versions
+            for tc in modified_cases:
+                tc_id = str(tc.get('id'))
+                title = tc.get('title', 'No title')
+
+                doc_text = self._generate_document_text(tc, test_plan_id)
+
+                documents.append(doc_text)
+                metadatas.append({
+                    "test_case_id": tc_id,
+                    "title": title,
+                    "plan_id": str(test_plan_id),
+                    "suite_id": str(test_suite_id),
+                    "story_key": story_key,
+                    "story_title": story_title,
+                    "step_count": str(len(tc.get('steps', []))),
+                    "stored_at": datetime.now().isoformat(),
+                    "updated": "true"
+                })
+                ids.append(f"tc_{tc_id}_{test_plan_id}")
+
+        # If no new or modified cases, return early
+        if not documents:
+            print("\nℹ️  No new or modified test cases to store")
+            return {
+                'added': 0,
+                'updated': 0,
+                'skipped': len(duplicates),
+                'total': 0,
+                'story_key': story_key
+            }
+
+        print(f"\n📝 Adding {len(documents)} documents to ChromaDB with story mapping...")
+
+        try:
+            self.collection.add(
+                documents=documents,
+                metadatas=metadatas,
+                ids=ids
+            )
+
+            added_count = len(new_cases)
+            updated_count = len(modified_cases) if update_existing else 0
+
+            print(f"\n{'='*80}")
+            print(f"✅ ChromaDB Storage Complete!")
+            print(f"   • Story: {story_key}")
+            print(f"   • New test cases added: {added_count}")
+            print(f"   • Test cases updated: {updated_count}")
+            print(f"   • Duplicates skipped: {len(duplicates)}")
+            print(f"{'='*80}\n")
+
+            return {
+                'added': added_count,
+                'updated': updated_count,
+                'skipped': len(duplicates),
+                'total': added_count + updated_count,
+                'story_key': story_key
+            }
+        except Exception as e:
+            print(f"\n❌ Error storing in ChromaDB: {e}")
+            raise
+
     def clear_collection(self):
         """Clear all test cases from collection"""
         try:

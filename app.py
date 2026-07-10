@@ -1291,6 +1291,280 @@ def display_search_section(jira_service: JiraService):
                 st.warning("Please enter a JQL query")
 
 
+def display_story_test_suite_mapping_section(jira_service: JiraService):
+    """Display Story to Test Suite mapping section"""
+    st.header("🔗 Map JIRA Story to Azure Test Suite")
+
+    st.info("💡 Link a JIRA story to a specific Azure DevOps Test Suite to maintain traceability between requirements and test cases.")
+
+    # Step 1: Fetch JIRA Story
+    st.subheader("Step 1: Fetch JIRA Story")
+
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        story_id = st.text_input(
+            "JIRA Story ID",
+            placeholder="e.g., EAG-3010",
+            help="Enter the JIRA story key",
+            key="story_mapping_story_id"
+        )
+
+    with col2:
+        st.write("")  # Spacing
+        st.write("")  # Spacing
+        fetch_story_btn = st.button("🔍 Fetch Story", type="primary", use_container_width=True, key="fetch_story_for_mapping")
+
+    # Fetch story details
+    if fetch_story_btn and story_id:
+        with st.spinner(f"Fetching story {story_id}..."):
+            try:
+                issue = jira_service.get_issue(story_id)
+
+                if issue:
+                    # Extract fields from dictionary response
+                    fields = issue.get('fields', {})
+
+                    # Store in session state
+                    st.session_state.mapping_story = {
+                        'key': issue.get('key', story_id),
+                        'summary': fields.get('summary', 'N/A'),
+                        'status': fields.get('status', {}).get('name', 'N/A'),
+                        'assignee': fields.get('assignee', {}).get('displayName', 'Unassigned') if fields.get('assignee') else 'Unassigned',
+                        'issue_type': fields.get('issuetype', {}).get('name', 'N/A')
+                    }
+                    st.success(f"✅ Story {story_id} fetched successfully!")
+                else:
+                    st.error(f"❌ Story {story_id} not found")
+
+            except Exception as e:
+                st.error(f"❌ Error fetching story: {str(e)}")
+
+    # Display story details if available
+    if st.session_state.get('mapping_story'):
+        story = st.session_state.mapping_story
+
+        st.markdown("---")
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        with col1:
+            st.metric("Story Key", story['key'])
+
+        with col2:
+            st.metric("Type", story['issue_type'])
+
+        with col3:
+            st.metric("Status", story['status'])
+
+        with col4:
+            st.metric("Assignee", story['assignee'])
+
+        st.markdown(f"**Title:** {story['summary']}")
+
+        # Step 2: Map to Test Suite
+        st.markdown("---")
+        st.subheader("Step 2: Link to Azure DevOps Test Suite")
+
+        # First: Test Plan ID
+        col1, col2 = st.columns([3, 1])
+
+        with col1:
+            test_plan_id = st.text_input(
+                "Azure Test Plan ID",
+                placeholder="e.g., 1401603",
+                help="Enter the Azure DevOps Test Plan ID that contains the test suite",
+                key="story_mapping_plan_id"
+            )
+
+        # Show Test Suite ID input only after Test Plan ID is entered
+        if test_plan_id:
+            st.caption("ℹ️ **Note:** The Test Suite ID is the specific suite within the plan.")
+
+            col1, col2 = st.columns([3, 1])
+
+            with col1:
+                test_suite_id = st.text_input(
+                    "Azure Test Suite ID",
+                    placeholder="e.g., 1401605, 1401611",
+                    help="Enter the Azure DevOps Test Suite ID (not Plan ID)",
+                    key="story_mapping_suite_id"
+                )
+
+            with col2:
+                st.write("")  # Spacing
+                st.write("")  # Spacing
+                fetch_tests_btn = st.button("📋 Fetch Test Cases", type="primary", use_container_width=True, key="fetch_tests_for_mapping")
+        else:
+            fetch_tests_btn = False
+            test_suite_id = None
+
+        # Fetch test cases from suite
+        if fetch_tests_btn and test_suite_id and test_plan_id:
+            with st.spinner(f"Fetching test cases from suite {test_suite_id}..."):
+                try:
+                    from azure_devops_client import AzureDevOpsClient
+                    ado_client = AzureDevOpsClient()
+
+                    # Get test cases in suite
+                    suite_test_cases = ado_client.get_test_cases_in_suite(int(test_plan_id), int(test_suite_id))
+
+                    if suite_test_cases:
+                        st.success(f"✅ Found {len(suite_test_cases)} test case(s) in suite {test_suite_id}")
+
+                        # Fetch full details with steps
+                        test_cases_with_steps = []
+                        progress_bar = st.progress(0)
+                        status_text = st.empty()
+
+                        for idx, tc in enumerate(suite_test_cases):
+                            status_text.text(f"Fetching test case {idx + 1} of {len(suite_test_cases)}...")
+                            progress_bar.progress((idx + 1) / len(suite_test_cases))
+
+                            tc_details = ado_client.get_test_case_with_steps(tc['id'])
+                            steps = ado_client.parse_test_steps(tc_details)
+
+                            test_cases_with_steps.append({
+                                'id': tc['id'],
+                                'title': tc_details.get('fields', {}).get('System.Title', tc['name']),
+                                'steps': steps,
+                                'step_count': len(steps)
+                            })
+
+                        progress_bar.empty()
+                        status_text.empty()
+
+                        # Store in session state
+                        st.session_state.mapping_test_cases = test_cases_with_steps
+                        st.session_state.mapping_suite_id = test_suite_id
+                        st.session_state.mapping_plan_id = test_plan_id
+
+                    else:
+                        st.warning(f"⚠️ No test cases found in suite {test_suite_id}")
+
+                except Exception as e:
+                    st.error(f"❌ Error fetching test cases: {str(e)}")
+                    import traceback
+                    with st.expander("Error Details"):
+                        st.code(traceback.format_exc())
+
+        # Display test cases if available
+        if st.session_state.get('mapping_test_cases'):
+            test_cases = st.session_state.mapping_test_cases
+
+            st.markdown("---")
+            st.subheader(f"📋 Test Cases in Suite {st.session_state.mapping_suite_id}")
+
+            # Summary metrics
+            col1, col2, col3, col4 = st.columns(4)
+
+            with col1:
+                st.metric("Total Test Cases", len(test_cases))
+
+            with col2:
+                total_steps = sum(tc['step_count'] for tc in test_cases)
+                st.metric("Total Steps", total_steps)
+
+            with col3:
+                st.metric("Test Suite ID", st.session_state.mapping_suite_id)
+
+            with col4:
+                st.write("")  # Spacing
+                st.write("")  # Spacing
+                st.link_button("📊 View ChromaDB", "/ChromaDB_Viewer", use_container_width=True)
+
+            # Display table
+            df_list = []
+            for idx, tc in enumerate(test_cases, start=1):
+                df_list.append({
+                    'S.No': idx,
+                    'Test Case ID': tc.get('id'),
+                    'Title': tc.get('title'),
+                    'Steps': tc.get('step_count')
+                })
+
+            df = pd.DataFrame(df_list)
+            st.dataframe(df, use_container_width=True, height=400, hide_index=True)
+
+            # Export and Storage options with Story mapping
+            st.markdown("---")
+
+            # Generate Excel file once and store in session state
+            if 'mapping_excel_data' not in st.session_state or st.session_state.get('mapping_excel_suite_id') != test_suite_id:
+                try:
+                    from azure_devops_client import AzureDevOpsClient
+                    client = AzureDevOpsClient()
+                    excel_file = client.export_to_excel(test_cases, story_id=story['key'])
+
+                    with open(excel_file, 'rb') as f:
+                        st.session_state.mapping_excel_data = f.read()
+                        st.session_state.mapping_excel_suite_id = test_suite_id
+                except Exception as e:
+                    st.error(f"❌ Error preparing Excel: {str(e)}")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+                # Show download button
+                if st.session_state.get('mapping_excel_data'):
+                    from datetime import datetime
+                    st.download_button(
+                        label="📥 Download Excel",
+                        data=st.session_state.mapping_excel_data,
+                        file_name=f"story_{story['key']}_suite_{test_suite_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        use_container_width=True,
+                        key="mapping_excel_download_btn"
+                    )
+
+            with col2:
+                if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="store_mapping_chromadb_btn"):
+                    try:
+                        from chroma_storage import ChromaTestCaseStorage
+                        chroma_storage = ChromaTestCaseStorage()
+
+                        with st.spinner("Storing test cases with story mapping..."):
+                            # Store with additional story metadata
+                            result = chroma_storage.store_test_cases_with_story(
+                                test_cases=test_cases,
+                                test_plan_id=st.session_state.mapping_plan_id,
+                                test_suite_id=st.session_state.mapping_suite_id,
+                                story_key=story['key'],
+                                story_title=story['summary']
+                            )
+
+                        # Show message based on what was stored
+                        total_stored = result.get('added', 0) + result.get('updated', 0)
+
+                        if total_stored > 0:
+                            st.success(f"✅ Successfully stored! Added: {result.get('added', 0)} | Updated: {result.get('updated', 0)} | Skipped: {result.get('skipped', 0)}")
+                            st.balloons()
+                            # Show mapping summary
+                            st.info(f"🔗 Linked to story **{story['key']}**")
+                        else:
+                            st.info(f"ℹ️ Not stored - All test cases already exist. Added: {result.get('added', 0)} | Updated: {result.get('updated', 0)} | Skipped: {result.get('skipped', 0)}")
+
+                    except AttributeError:
+                        # Fallback to regular storage if story mapping not implemented in chroma_storage
+                        st.warning("⚠️ Story mapping storage not yet implemented in ChromaDB. Storing with regular method...")
+
+                        result = chroma_storage.store_test_cases(test_cases, st.session_state.mapping_plan_id)
+
+                        total_stored = result['added'] + result['updated']
+                        if total_stored > 0:
+                            st.success(f"✅ Successfully stored! Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}")
+                            st.balloons()
+                        else:
+                            st.info(f"ℹ️ Not stored - All test cases already exist. Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}")
+
+                    except Exception as e:
+                        st.error(f"❌ Error storing test cases: {str(e)}")
+                        import traceback
+                        with st.expander("Error Details"):
+                            st.code(traceback.format_exc())
+
+
 def main():
     """Main application function"""
     st.title("Jira Test Case Generator")
@@ -1341,9 +1615,10 @@ def main():
         return
 
     # Create tabs for different sections
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "Sprint Stories",
         "Story Details",
+        "Story → Test Suite Mapping",
         "Azure DevOps Test Cases",
         "Search by Label",
         "Advanced Search"
@@ -1356,12 +1631,15 @@ def main():
         display_issue_details_section(st.session_state.jira_service)
 
     with tab3:
-        display_azure_devops_section()
+        display_story_test_suite_mapping_section(st.session_state.jira_service)
 
     with tab4:
-        display_label_search_section(st.session_state.jira_service)
+        display_azure_devops_section()
 
     with tab5:
+        display_label_search_section(st.session_state.jira_service)
+
+    with tab6:
         display_search_section(st.session_state.jira_service)
 
     # Footer
