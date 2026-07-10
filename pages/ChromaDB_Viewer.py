@@ -89,8 +89,6 @@ try:
     # Show button to trigger dialog
     if st.button("🗑️ Clear All ChromaDB Data", type="secondary"):
         confirm_delete()
-    
-    st.markdown("---")
 
     # Get all test cases
     if stats['total_test_cases'] > 0:
@@ -98,11 +96,10 @@ try:
 
         # Parse documents to extract step-by-step data
         all_table_rows = []
-        rec_id = 1
 
-        for idx, case_id in enumerate(all_cases['ids']):
-            metadata = all_cases['metadatas'][idx]
-            document = all_cases['documents'][idx]
+        for rec_id, case_id in enumerate(all_cases['ids'], start=1):
+            metadata = all_cases['metadatas'][rec_id - 1]
+            document = all_cases['documents'][rec_id - 1]
 
             tc_id = metadata.get('test_case_id', 'N/A')
             title = metadata.get('title', 'N/A')
@@ -114,20 +111,21 @@ try:
             current_step = None
             current_action = None
             current_expected = None
+            is_first_step = True
 
             for line in lines:
                 if line.startswith('Step #:'):
                     # Save previous step if exists
                     if current_step is not None:
                         all_table_rows.append({
-                            'RecID': rec_id,
-                            'Test Case ID': tc_id,
-                            'Title': title,
+                            'RecID': rec_id if is_first_step else '',
+                            'Test Case ID': tc_id if is_first_step else '',
+                            'Title': title if is_first_step else '',
                             'Step #': current_step,
-                            'Action': current_action,
-                            'Expected Result': current_expected
+                            'Action': current_action if current_action else '',
+                            'Expected Result': current_expected if current_expected else ''
                         })
-                        rec_id += 1
+                        is_first_step = False
 
                     # Start new step
                     current_step = line.replace('Step #:', '').strip()
@@ -143,14 +141,13 @@ try:
             # Add last step
             if current_step is not None:
                 all_table_rows.append({
-                    'RecID': rec_id,
-                    'Test Case ID': tc_id,
-                    'Title': title,
+                    'RecID': rec_id if is_first_step else '',
+                    'Test Case ID': tc_id if is_first_step else '',
+                    'Title': title if is_first_step else '',
                     'Step #': current_step,
-                    'Action': current_action,
-                    'Expected Result': current_expected
+                    'Action': current_action if current_action else '',
+                    'Expected Result': current_expected if current_expected else ''
                 })
-                rec_id += 1
 
         # Create DataFrame
         df_full = pd.DataFrame(all_table_rows)
@@ -158,29 +155,10 @@ try:
         st.markdown("---")
         st.subheader("📋 All Test Cases - SQL Table Format")
 
-        # Search and Download in same row at top-right
-        col1, col2, col3 = st.columns([2, 2, 1])
-
-        with col1:
-            # Initialize search term in session state if not exists
-            if 'search_term' not in st.session_state:
-                st.session_state.search_term = ""
-
-            search_term = st.text_input(
-                "Search",
-                value=st.session_state.search_term,
-                placeholder="Search by Test Case ID or Title...",
-                key="search_input",
-                label_visibility="collapsed"
-            )
-
-            # Update session state
-            st.session_state.search_term = search_term
+        # Download CSV button at top-right
+        col1, col2 = st.columns([5, 1])
 
         with col2:
-            st.write("")  # Spacer
-
-        with col3:
             csv = df_full.to_csv(index=False)
             st.download_button(
                 label="📥 CSV",
@@ -190,17 +168,12 @@ try:
                 use_container_width=True
             )
 
-        # Filter dataframe based on search (auto-updates as you type)
-        if search_term:
-            mask = (
-                df_full['Test Case ID'].astype(str).str.contains(search_term, case=False, na=False) |
-                df_full['Title'].astype(str).str.contains(search_term, case=False, na=False)
-            )
-            df_display = df_full[mask]
-            st.caption(f"Showing {len(df_display)} of {len(df_full)} records")
-        else:
-            df_display = df_full
-            st.caption(f"Showing all {len(df_full)} records")
+        # Display all records
+        df_display = df_full
+        st.caption(f"Showing all {len(df_full)} records")
+
+        # Replace empty strings with actual empty (not "None")
+        df_display = df_display.fillna('')
 
         # Display table
         st.dataframe(
@@ -209,7 +182,7 @@ try:
             height=600,
             hide_index=True,
             column_config={
-                "RecID": st.column_config.NumberColumn(
+                "RecID": st.column_config.TextColumn(
                     "RecID",
                     help="Record ID",
                     width="small"

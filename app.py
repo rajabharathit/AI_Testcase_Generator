@@ -851,41 +851,42 @@ def display_azure_devops_section():
             })
 
         df = pd.DataFrame(df_list)
-        st.dataframe(df, use_container_width=True, height=400)
+        st.dataframe(df, use_container_width=True, height=400, hide_index=True)
 
         # Export and Storage options
         st.markdown("---")
 
+        # Generate Excel file once and store in session state
+        if 'excel_data' not in st.session_state or st.session_state.get('excel_plan_id') != test_plan_id:
+            try:
+                from azure_devops_client import AzureDevOpsClient
+                client = AzureDevOpsClient()
+                excel_file = client.export_to_excel(test_cases)
+
+                with open(excel_file, 'rb') as f:
+                    st.session_state.excel_data = f.read()
+                    st.session_state.excel_plan_id = test_plan_id
+            except Exception as e:
+                st.error(f"❌ Error preparing Excel: {str(e)}")
+
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.button("📥 Export to Excel", type="primary", use_container_width=True):
-                with st.spinner("Generating Excel file..."):
-                    try:
-                        from azure_devops_client import AzureDevOpsClient
-                        client = AzureDevOpsClient()
-                        excel_file = client.export_to_excel(test_cases)
-
-                        with open(excel_file, 'rb') as f:
-                            excel_data = f.read()
-
-                        from datetime import datetime
-                        st.download_button(
-                            label="⬇️ Download Excel File",
-                            data=excel_data,
-                            file_name=f"test_cases_plan_{test_plan_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                        st.success("✅ Excel file ready for download!")
-                    except Exception as e:
-                        st.error(f"❌ Error generating Excel: {str(e)}")
-                        import traceback
-                        with st.expander("Error Details"):
-                            st.code(traceback.format_exc())
+            # Show download button
+            if st.session_state.get('excel_data'):
+                from datetime import datetime
+                st.download_button(
+                    label="📥 Download Excel",
+                    data=st.session_state.excel_data,
+                    file_name=f"test_cases_plan_{test_plan_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    use_container_width=True,
+                    key="excel_download_btn"
+                )
 
         with col2:
-            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True):
+            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="store_chromadb_btn"):
                 try:
                     from chroma_storage import ChromaTestCaseStorage
                     chroma_storage = ChromaTestCaseStorage()

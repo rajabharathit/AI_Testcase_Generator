@@ -228,13 +228,14 @@ class AzureDevOpsClient:
 
         rows = []
 
-        for tc_idx, tc in enumerate(test_cases):
+        for tc_idx, tc in enumerate(test_cases, start=1):
             tc_id = tc.get('id')
             title = tc.get('title')
             steps = tc.get('steps', [])
 
             if not steps:
                 rows.append({
+                    'RecID': tc_idx,
                     'Test Case ID': tc_id,
                     'Title': title,
                     'Step #': 'N/A',
@@ -242,18 +243,20 @@ class AzureDevOpsClient:
                     'Expected Result': ''
                 })
             else:
-                for step in steps:
+                for step_idx, step in enumerate(steps):
+                    is_first_step = (step_idx == 0)
                     rows.append({
-                        'Test Case ID': tc_id,
-                        'Title': title,
+                        'RecID': tc_idx if is_first_step else '',
+                        'Test Case ID': tc_id if is_first_step else '',
+                        'Title': title if is_first_step else '',
                         'Step #': step.get('Step'),
                         'Action': step.get('Action'),
-                        'Expected Result': step.get('Expected Result')
+                        'Expected Result': step.get('Expected Result') if step.get('Expected Result') else ''
                     })
 
             # Add blank row between test cases
-            if tc_idx < len(test_cases) - 1:
-                rows.append({k: '' for k in ['Test Case ID', 'Title', 'Step #', 'Action', 'Expected Result']})
+            if tc_idx < len(test_cases):
+                rows.append({k: '' for k in ['RecID', 'Test Case ID', 'Title', 'Step #', 'Action', 'Expected Result']})
 
         df = pd.DataFrame(rows)
 
