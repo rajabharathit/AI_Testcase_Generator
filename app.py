@@ -755,7 +755,7 @@ def display_xray_test_cases_section():
     """Display Xray test case extraction section"""
     st.header("🧪 Fetch Test Cases from Xray")
 
-    st.info("💡 Enter a Test Execution ID (e.g., EAG-3394) to fetch all linked test cases with steps from Xray Test Management.")
+    st.info("💡 Enter a Story ID (e.g., EAG-3306) - the app will automatically find linked Test Executions and fetch all test cases with steps.")
 
     # Display configuration
     col1, col2 = st.columns([1, 1])
@@ -785,50 +785,91 @@ def display_xray_test_cases_section():
     col1, col2 = st.columns([3, 1])
 
     with col1:
-        test_execution_id = st.text_input(
-            "Test Execution ID",
+        story_id = st.text_input(
+            "Story ID",
             value="",
-            placeholder="EAG-3394",
-            help="Enter a Sub-Test Execution key from JIRA"
+            placeholder="e.g., EAG-3306",
+            help="Enter a JIRA Story ID - will automatically find linked Test Executions"
         )
 
     with col2:
         st.write("")
         fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", use_container_width=True)
 
-    if fetch_tests and test_execution_id:
-        with st.spinner(f"Fetching test cases from {test_execution_id}..."):
+    if fetch_tests and story_id:
+        with st.spinner(f"Fetching story {story_id} and linked test executions..."):
             try:
-                from xray_client import XrayCloudClient
+                # Step 1: Fetch story from JIRA
+                jira_service = st.session_state.jira_service
+                story = jira_service.get_issue(story_id)
 
-                xray_client = XrayCloudClient()
-
-                # Get test keys from test execution
-                test_keys = xray_client.get_tests_from_test_execution(test_execution_id)
-
-                if test_keys:
-                    # Fetch full details with steps for each test
-                    test_cases = []
-                    progress_bar = st.progress(0)
-                    status_text = st.empty()
-
-                    for idx, test_key in enumerate(test_keys):
-                        status_text.text(f"Fetching test {idx + 1} of {len(test_keys)}: {test_key}")
-                        progress_bar.progress((idx + 1) / len(test_keys))
-
-                        test_details = xray_client.get_test_details_with_steps(test_key)
-                        test_cases.append(test_details)
-
-                    progress_bar.empty()
-                    status_text.empty()
-
-                    st.success(f"✅ Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
-
-                    # Store in session state
-                    st.session_state.xray_test_cases = test_cases
-                    st.session_state.xray_test_exec_id = test_execution_id
+                if not story:
+                    st.error(f"❌ Story {story_id} not found")
                 else:
-                    st.warning(f"No test cases found in Test Execution {test_execution_id}")
+                    fields = story.get('fields', {})
+
+                    # Display story info
+                    st.success(f"✅ Story {story_id} found: {fields.get('summary', 'N/A')}")
+
+                    # Step 2: Look for Sub-Test Executions in subtasks
+                    subtasks = fields.get('subtasks', [])
+                    test_executions = []
+
+                    for subtask in subtasks:
+                        subtask_type = subtask.get('fields', {}).get('issuetype', {}).get('name', '')
+                        if 'Test' in subtask_type or 'Sub Test Execution' in subtask_type:
+                            test_executions.append({
+                                'key': subtask.get('key'),
+                                'summary': subtask.get('fields', {}).get('summary'),
+                                'type': subtask_type
+                            })
+
+                    if not test_executions:
+                        st.warning(f"⚠️ No Test Executions found linked to story {story_id}")
+                        st.info("💡 Make sure the story has Sub-Test Execution subtasks linked to it.")
+                    else:
+                        # Display found test executions
+                        st.info(f"📋 Found {len(test_executions)} Test Execution(s):")
+                        for te in test_executions:
+                            st.write(f"  • {te['key']} - {te['summary']}")
+
+                        # Step 3: Fetch test cases from the first test execution
+                        test_execution_id = test_executions[0]['key']
+
+                        st.markdown("---")
+                        with st.spinner(f"Fetching test cases from {test_execution_id}..."):
+                            from xray_client import XrayCloudClient
+
+                            xray_client = XrayCloudClient()
+
+                            # Get test keys from test execution
+                            test_keys = xray_client.get_tests_from_test_execution(test_execution_id)
+
+                            if test_keys:
+                                # Fetch full details with steps for each test
+                                test_cases = []
+                                progress_bar = st.progress(0)
+                                status_text = st.empty()
+
+                                for idx, test_key in enumerate(test_keys):
+                                    status_text.text(f"Fetching test {idx + 1} of {len(test_keys)}: {test_key}")
+                                    progress_bar.progress((idx + 1) / len(test_keys))
+
+                                    test_details = xray_client.get_test_details_with_steps(test_key)
+                                    test_cases.append(test_details)
+
+                                progress_bar.empty()
+                                status_text.empty()
+
+                                st.success(f"✅ Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
+
+                                # Store in session state (including story ID)
+                                st.session_state.xray_test_cases = test_cases
+                                st.session_state.xray_test_exec_id = test_execution_id
+                                st.session_state.xray_story_id = story_id
+                                st.session_state.xray_story_summary = fields.get('summary', '')
+                            else:
+                                st.warning(f"No test cases found in Test Execution {test_execution_id}")
 
             except Exception as e:
                 st.error(f"❌ Error: {str(e)}")
@@ -840,6 +881,14 @@ def display_xray_test_cases_section():
     if st.session_state.get('xray_test_cases'):
         test_cases = st.session_state.xray_test_cases
         test_exec_id = st.session_state.xray_test_exec_id
+        story_id = st.session_state.get('xray_story_id', '')
+        story_summary = st.session_state.get('xray_story_summary', '')
+
+        # Display story information if available
+        if story_id:
+            st.markdown("---")
+            st.subheader(f"📖 Story: {story_id}")
+            st.write(f"**{story_summary}**")
 
         # Summary metrics
         st.markdown("---")
@@ -905,7 +954,7 @@ def display_xray_test_cases_section():
             try:
                 from xray_client import XrayCloudClient
                 xray_client = XrayCloudClient()
-                excel_file = xray_client.export_to_excel(test_cases, story_id=None)
+                excel_file = xray_client.export_to_excel(test_cases, story_id=story_id)
 
                 with open(excel_file, 'rb') as f:
                     st.session_state.xray_excel_data = f.read()
@@ -967,7 +1016,7 @@ def display_xray_test_cases_section():
                         # Store based on user choice or if no modified cases
                         with st.spinner("Storing in ChromaDB..."):
                             update_mode = st.session_state.get('xray_update_mode', False)
-                            result = chroma_storage.store_test_cases(test_cases, test_exec_id, update_existing=update_mode)
+                            result = chroma_storage.store_test_cases(test_cases, test_exec_id, update_existing=update_mode, story_id=story_id)
 
                         # Reset session state
                         st.session_state.xray_update_confirmed = False

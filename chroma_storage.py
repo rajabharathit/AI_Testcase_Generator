@@ -104,14 +104,15 @@ class ChromaTestCaseStorage:
 
         return doc_text
 
-    def store_test_cases(self, test_cases: List[Dict], plan_id: int, update_existing: bool = False) -> Dict:
+    def store_test_cases(self, test_cases: List[Dict], plan_id: int, update_existing: bool = False, story_id: str = None) -> Dict:
         """
         Store test cases in ChromaDB with duplicate checking
 
         Args:
             test_cases: List of test case dictionaries
-            plan_id: Azure DevOps Test Plan ID
+            plan_id: Test Execution ID or Plan ID
             update_existing: If True, update existing test cases. If False, skip them.
+            story_id: Optional Story ID to link test cases to a story
 
         Returns:
             Dict with counts of added, updated, and skipped test cases
@@ -167,13 +168,19 @@ class ChromaTestCaseStorage:
             documents.append(doc_text)
 
             # Metadata for filtering and retrieval (simplified to match Excel)
-            metadatas.append({
+            metadata = {
                 'test_case_id': tc_id,
                 'title': title,
                 'plan_id': str(plan_id),
                 'step_count': str(len(steps)),
                 'timestamp': datetime.now().isoformat()
-            })
+            }
+
+            # Add story_key if provided
+            if story_id:
+                metadata['story_key'] = story_id
+
+            metadatas.append(metadata)
 
             # Use test_case_id as unique ID
             ids.append(f"tc_{plan_id}_{tc_id}")
