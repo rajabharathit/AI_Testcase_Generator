@@ -48,10 +48,24 @@ class Config:
         return True, ""
     
     @classmethod
+    def validate_xray_config(cls) -> tuple[bool, str]:
+        """
+        Validate Xray configuration
+
+        Returns:
+            tuple: (is_valid, error_message)
+        """
+        if not cls.XRAY_CLIENT_ID:
+            return False, "XRAY_CLIENT_ID is not set"
+        if not cls.XRAY_CLIENT_SECRET:
+            return False, "XRAY_CLIENT_SECRET is not set"
+        return True, ""
+
+    @classmethod
     def validate_azure_config(cls) -> tuple[bool, str]:
         """
         Validate Azure OpenAI configuration
-        
+
         Returns:
             tuple: (is_valid, error_message)
         """

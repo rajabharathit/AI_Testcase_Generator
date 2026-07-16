@@ -57,7 +57,8 @@ class ChromaTestCaseStorage:
 
         # Check each test case
         for tc in test_cases:
-            tc_id = str(tc.get('id'))
+            # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+            tc_id = str(tc.get('key', tc.get('id', '')))
 
             # Generate document text for comparison
             doc_text = self._generate_document_text(tc, plan_id)
@@ -79,7 +80,8 @@ class ChromaTestCaseStorage:
 
     def _generate_document_text(self, tc: Dict, plan_id: int) -> str:
         """Generate document text for a test case"""
-        tc_id = str(tc.get('id'))
+        # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+        tc_id = str(tc.get('key', tc.get('id', '')))
         title = tc.get('title', '')
         steps = tc.get('steps', [])
 
@@ -140,7 +142,8 @@ class ChromaTestCaseStorage:
         if update_existing and modified_cases:
             # Delete old versions of modified cases
             for tc in modified_cases:
-                tc_id = str(tc.get('id'))
+                # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+                tc_id = str(tc.get('key', tc.get('id', '')))
                 ids_to_update.append(f"tc_{plan_id}_{tc_id}")
 
             if ids_to_update:
@@ -152,7 +155,8 @@ class ChromaTestCaseStorage:
 
         # Build documents for new/updated cases
         for tc in cases_to_process:
-            tc_id = str(tc.get('id'))
+            # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+            tc_id = str(tc.get('key', tc.get('id', '')))
             title = tc.get('title', '')
             steps = tc.get('steps', [])
 
@@ -310,7 +314,8 @@ class ChromaTestCaseStorage:
 
         # Add new test cases
         for tc in new_cases:
-            tc_id = str(tc.get('id'))
+            # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+            tc_id = str(tc.get('key', tc.get('id', '')))
             title = tc.get('title', 'No title')
 
             doc_text = self._generate_document_text(tc, test_plan_id)
@@ -334,7 +339,8 @@ class ChromaTestCaseStorage:
 
             # Delete existing versions
             for tc in modified_cases:
-                tc_id = str(tc.get('id'))
+                # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+                tc_id = str(tc.get('key', tc.get('id', '')))
                 existing_id = f"tc_{tc_id}_{test_plan_id}"
                 try:
                     self.collection.delete(ids=[existing_id])
@@ -343,7 +349,8 @@ class ChromaTestCaseStorage:
 
             # Add updated versions
             for tc in modified_cases:
-                tc_id = str(tc.get('id'))
+                # Use 'key' (e.g., EAG-3386) instead of 'id' (numeric)
+                tc_id = str(tc.get('key', tc.get('id', '')))
                 title = tc.get('title', 'No title')
 
                 doc_text = self._generate_document_text(tc, test_plan_id)

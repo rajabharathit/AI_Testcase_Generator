@@ -1,134 +1,244 @@
-# Quick Start Guide
+# 🚀 Quick Start Guide - Xray Integration
 
-## 🚀 Run the Application
-
-### Windows:
-```bash
-run.bat
-```
-
-### Command Line:
-```bash
-python -m streamlit run app.py
-```
+**Your application has been successfully migrated from Azure DevOps to Xray!** 🎉
 
 ---
 
-## 📊 Azure DevOps Test Cases Tab
+## ✅ What Changed
 
-### How to Use:
-
-1. **Navigate** to the "Azure DevOps Test Cases" tab
-2. **Enter Test Plan ID**: `1114820` (or your Test Plan ID)
-3. **Click** "🔍 Fetch Test Cases"
-4. **Wait** for all test cases to load from all suites
-5. **Choose**:
-   - **📥 Export to Excel** → Download formatted Excel file
-   - **💾 Store in ChromaDB** → Save for AI analysis
+- ❌ **Removed:** Azure DevOps integration
+- ✅ **Added:** Xray Cloud API integration
+- ✅ **Kept:** All credentials in `.env` file (unchanged)
+- ✅ **Kept:** Excel export format (unchanged)
+- ✅ **Kept:** ChromaDB storage (unchanged)
 
 ---
 
-## ✅ What You Get
+## 🏃 Quick Start (3 Steps)
 
-### Excel Export:
-- Test Case ID
-- Title
-- State
-- Priority
-- Assigned To
-- Step # (1, 2, 3...)
-- Action (clean text)
-- Expected Result (clean text)
-- Blank rows between test cases
+### Step 1: Verify Configuration
 
-### ChromaDB Storage:
-- Vector embeddings for semantic search
-- Metadata: ID, Title, State, Priority, Plan ID
-- Ready for AI/RAG implementation
-- Stored in: `./chroma_db/`
-
----
-
-## 🔧 Configuration
-
-All settings in `.env` file:
+Check that your `.env` file has Xray credentials:
 
 ```env
-# Azure DevOps (Already configured)
-AZURE_DEVOPS_ORG=ashleyfurniture
-AZURE_DEVOPS_PROJECT=Modern Ashley Retail Systems
-AZURE_DEVOPS_PAT=your_pat_token
+# Required for Xray integration
+XRAY_CLIENT_ID=your_xray_client_id
+XRAY_CLIENT_SECRET=your_xray_client_secret
+```
 
-# Azure OpenAI (For your colleague's AI implementation)
-AZURE_OPENAI_API_KEY=your_key
-AZURE_OPENAI_ENDPOINT=your_endpoint
-AZURE_OPENAI_DEPLOYMENT_NAME=gpt-5.2
+**Don't have them?** See `documents/XRAY_API_SETUP.md`
+
+### Step 2: Run the Application
+
+```bash
+streamlit run app.py
+```
+
+### Step 3: Fetch Test Cases
+
+1. Click **"Xray Test Cases"** tab
+2. Enter Test Execution ID (e.g., `EAG-3394`)
+3. Click **"🔍 Fetch Test Cases"**
+
+That's it! ✨
+
+---
+
+## 📋 Example: Fetch Test Cases
+
+### Input:
+```
+Test Execution ID: EAG-3394
+```
+
+### Output:
+```
+✅ Successfully fetched 18 test cases from Test Execution EAG-3394
+
+Test Execution    Total Test Cases    Total Steps
+    EAG-3394             18                257
+
+[Table showing all test cases with steps]
+
+[📥 Download Excel]  [💾 Store in ChromaDB]
 ```
 
 ---
 
-## 📁 Project Structure
+## 🗂️ File Structure
 
 ```
-app.py                    ← Main UI (updated with Azure DevOps tab)
-├── Tab 1: Sprint Stories
-├── Tab 2: Story Details
-├── Tab 3: Azure DevOps Test Cases  ⭐ NEW
-├── Tab 4: Search by Label
-└── Tab 5: Advanced Search
+AI_Testcase_Generator/
+├── app.py                          # ✏️ Updated - Xray integration
+├── xray_client.py                  # ✨ New - Xray API client
+├── config.py                       # ✏️ Updated - Xray validation
+├── jira_service.py                 # ✅ Unchanged
+├── chroma_storage.py               # ✅ Unchanged
+├── .env                            # ✅ Unchanged - All credentials intact
+├── requirements.txt                # ✅ Unchanged
+│
+├── documents/
+│   ├── XRAY_INTEGRATION_GUIDE.md   # ✨ New - How to use Xray
+│   ├── XRAY_API_SETUP.md           # ✅ Existing - Xray credentials guide
+│   └── README.md                   # ✅ Existing
+│
+├── MIGRATION_SUMMARY.md            # ✨ New - What changed
+├── RESTRUCTURE_PLAN.md             # ✨ New - Architecture details
+├── TESTING_GUIDE.md                # ✨ New - How to test
+└── QUICK_START.md                  # ✨ New - This file
 
-azure_devops_client.py    ← Azure DevOps API client
-chroma_storage.py         ← ChromaDB storage manager
-config.py                 ← Configuration loader
-.env                      ← Credentials (already configured)
+❌ Deleted:
+├── azure_devops_client.py          # ❌ Removed
+└── documents/AZURE_DEVOPS_SETUP.md # ❌ Removed
 ```
 
 ---
 
-## 👥 For Your Colleague (AI Team)
+## 🎯 How to Find Test Execution ID
 
-After you store test cases in ChromaDB, your colleague can use:
+### Option 1: From JIRA Story
 
-```python
-from chroma_storage import ChromaTestCaseStorage
+1. Go to your JIRA story (e.g., `EAG-3306`)
+2. Look for **Subtasks** section
+3. Find "Sub-Test Execution" (e.g., `EAG-3394`)
+4. Use that ID in the app
 
-# Initialize storage
-storage = ChromaTestCaseStorage()
+### Option 2: From Xray Test Execution
 
-# Search test cases semantically
-results = storage.search_test_cases("login functionality", n_results=5)
+1. Go to Xray in JIRA
+2. Navigate to **Test Executions**
+3. Open a Test Execution
+4. Copy the key (e.g., `EAG-3394`)
 
-# Get all stored test cases
-all_cases = storage.get_all_test_cases()
+---
 
-# Get statistics
-stats = storage.get_statistics()
-print(f"Total test cases: {stats['total_test_cases']}")
+## 📊 Excel Export Format
+
+Same format as before:
+
+| RecID | Story ID | Test Case ID | Title | Step # | Action | Data | Expected Result |
+|-------|----------|--------------|-------|--------|--------|------|-----------------|
+| 1     |          | EAG-3381     | Test Login | 1 | Navigate... | | Page displayed |
+|       |          |              |        | 2 | Enter... | user, pwd | Fields filled |
+
+**Rules:**
+- RecID, Story ID, Test Case ID, Title → **First step only**
+- Blank row between test cases
+- No HTML tags
+
+---
+
+## 💾 ChromaDB Storage
+
+### Store Test Cases:
+```
+1. Fetch test cases from Xray
+2. Click "💾 Store in ChromaDB"
+3. View in "ChromaDB Viewer" page
 ```
 
-**Azure OpenAI is already configured** in `.env` for RAG implementation!
+### Duplicate Handling:
+- **New cases:** Stored automatically
+- **Duplicates:** Skipped (no changes)
+- **Modified cases:** You choose:
+  - "🔄 Update Existing" → Overwrites old data
+  - "⏭️ Skip Modified" → Keeps old data
 
 ---
 
-## 📖 Full Documentation
+## 🔍 Tabs Overview
 
-- **Azure DevOps Setup**: `AZURE_DEVOPS_SETUP.md`
-- **Xray Setup**: `XRAY_API_SETUP.md` (disabled in UI)
-- **General Setup**: `SETUP_GUIDE.md`
+### 1. Sprint Stories
+- Fetch stories from JIRA sprint
+- View story list with filters
+
+### 2. Story Details
+- View detailed information about a story
+- See description, acceptance criteria
+
+### 3. Xray Test Cases ⭐ **NEW**
+- **Fetch test cases from Xray Test Execution**
+- Download Excel export
+- Store in ChromaDB
+
+### 4. Search by Label
+- Search stories by label (e.g., "Luxe")
+- Filter and export results
+
+### 5. Advanced Search
+- Use JQL queries for complex searches
 
 ---
 
-## ✨ Features
+## ⚙️ Configuration Check
 
-✅ **Single Test Plan ID Input** - That's all you need!  
-✅ **Automatic Suite Discovery** - Finds all suites in the plan  
-✅ **Clean Test Steps** - No HTML tags, proper formatting  
-✅ **Sequential Step Numbers** - 1, 2, 3... (not 0, 3, 4...)  
-✅ **Excel Export** - Formatted and ready to share  
-✅ **ChromaDB Storage** - Vector embeddings for AI  
-✅ **Jira Integration** - Original features still available  
-✅ **Xray Disabled** - Hidden from UI (code preserved)  
+When you open the app:
+
+```
+JIRA URL: https://ashley-furniture-team.atlassian.net
+Xray API: ✅ Configured
+```
+
+If you see `⚠️ Not Configured`:
+1. Check `.env` file
+2. Add missing credentials
+3. Restart the app
 
 ---
 
-**Ready to use! Just run `run.bat` and go to the Azure DevOps tab!** 🎉
+## 📚 Documentation
+
+| Document | Purpose |
+|----------|---------|
+| `QUICK_START.md` | **Start here** - Quick overview |
+| `documents/XRAY_INTEGRATION_GUIDE.md` | Detailed usage guide |
+| `MIGRATION_SUMMARY.md` | What changed in migration |
+| `TESTING_GUIDE.md` | How to test the app |
+| `documents/XRAY_API_SETUP.md` | Get Xray API credentials |
+
+---
+
+## 🐛 Troubleshooting
+
+### Problem: "Module not found: xray_client"
+**Solution:** Ensure `xray_client.py` exists in project root.
+
+### Problem: "Xray authentication failed"
+**Solution:** Check `XRAY_CLIENT_ID` and `XRAY_CLIENT_SECRET` in `.env`.
+
+### Problem: "No test cases found"
+**Solution:** Verify Test Execution ID exists and has linked tests.
+
+### Problem: "Import errors when running app"
+**Solution:** Run `pip install -r requirements.txt`
+
+---
+
+## ✅ Verification Checklist
+
+Before using the app, verify:
+
+- [ ] `.env` file has Xray credentials
+- [ ] Ran `pip install -r requirements.txt`
+- [ ] App starts with `streamlit run app.py`
+- [ ] "Xray Test Cases" tab exists
+- [ ] Xray API shows "✅ Configured"
+
+---
+
+## 🎉 You're Ready!
+
+Your application is now using Xray for test management instead of Azure DevOps.
+
+**Try it:**
+```bash
+streamlit run app.py
+```
+
+**Questions?** Check:
+- `documents/XRAY_INTEGRATION_GUIDE.md`
+- `TESTING_GUIDE.md`
+
+---
+
+**Happy Testing!** 🚀

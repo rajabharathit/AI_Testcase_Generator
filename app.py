@@ -742,7 +742,7 @@ def display_chromadb_viewer():
                     st.success("✅ All test cases cleared from ChromaDB")
                     st.rerun()
         else:
-            st.info("No test cases stored in ChromaDB yet. Go to 'Azure DevOps Test Cases' tab to fetch and store test cases.")
+            st.info("No test cases stored in ChromaDB yet. Go to 'Xray Test Cases' tab to fetch and store test cases.")
 
     except Exception as e:
         st.error(f"Error accessing ChromaDB: {str(e)}")
@@ -751,16 +751,22 @@ def display_chromadb_viewer():
             st.code(traceback.format_exc())
 
 
-def display_azure_devops_section():
-    """Display Azure DevOps test case extraction section"""
-    st.header("Azure DevOps Test Cases")
+def display_xray_test_cases_section():
+    """Display Xray test case extraction section"""
+    st.header("🧪 Fetch Test Cases from Xray")
+
+    st.info("💡 Enter a Test Execution ID (e.g., EAG-3394) to fetch all linked test cases with steps from Xray Test Management.")
 
     # Display configuration
     col1, col2 = st.columns([1, 1])
 
     with col1:
-        st.write(f"**Organization:** {Config.AZURE_DEVOPS_ORG}")
-        st.write(f"**Project:** {Config.AZURE_DEVOPS_PROJECT}")
+        st.write(f"**JIRA URL:** {Config.JIRA_BASE_URL}")
+        is_valid, error_msg = Config.validate_xray_config()
+        if is_valid:
+            st.write("**Xray API:** ✅ Configured")
+        else:
+            st.warning(f"⚠️ Xray API: {error_msg}")
 
     with col2:
         try:
@@ -768,48 +774,61 @@ def display_azure_devops_section():
             chroma_storage = ChromaTestCaseStorage()
             stats = chroma_storage.get_statistics()
             st.metric("Test Cases in ChromaDB", stats['total_test_cases'])
-            st.markdown("[🔍 View ChromaDB Data](http://localhost:8501/ChromaDB_Viewer)")
+            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">🔗 View ChromaDB Viewer</a>', unsafe_allow_html=True)
         except:
             st.metric("Test Cases in ChromaDB", "N/A")
+            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">🔗 View ChromaDB Viewer</a>', unsafe_allow_html=True)
 
     st.markdown("---")
-
-    st.write("💡 Enter the Test Plan ID to fetch all test cases from all suites (e.g., 1114820 or 1213317)")
 
     # Input section
     col1, col2 = st.columns([3, 1])
 
     with col1:
-        test_plan_id = st.text_input(
-            "Test Plan ID",
+        test_execution_id = st.text_input(
+            "Test Execution ID",
             value="",
-            placeholder="1114820"
+            placeholder="EAG-3394",
+            help="Enter a Sub-Test Execution key from JIRA"
         )
 
     with col2:
         st.write("")
         fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", use_container_width=True)
 
-    if fetch_tests and test_plan_id:
-        with st.spinner("Fetching test cases..."):
+    if fetch_tests and test_execution_id:
+        with st.spinner(f"Fetching test cases from {test_execution_id}..."):
             try:
-                from azure_devops_client import AzureDevOpsClient
+                from xray_client import XrayCloudClient
 
-                client = AzureDevOpsClient()
-                result = client.get_all_test_cases_from_plan(int(test_plan_id))
+                xray_client = XrayCloudClient()
 
-                if result and result.get('test_cases'):
-                    test_cases = result['test_cases']
-                    total_suites = result.get('total_suites', 0)
+                # Get test keys from test execution
+                test_keys = xray_client.get_tests_from_test_execution(test_execution_id)
 
-                    st.success(f"✅ Successfully fetched {len(test_cases)} test cases from {total_suites} test suites in Test Plan {int(test_plan_id)}")
+                if test_keys:
+                    # Fetch full details with steps for each test
+                    test_cases = []
+                    progress_bar = st.progress(0)
+                    status_text = st.empty()
+
+                    for idx, test_key in enumerate(test_keys):
+                        status_text.text(f"Fetching test {idx + 1} of {len(test_keys)}: {test_key}")
+                        progress_bar.progress((idx + 1) / len(test_keys))
+
+                        test_details = xray_client.get_test_details_with_steps(test_key)
+                        test_cases.append(test_details)
+
+                    progress_bar.empty()
+                    status_text.empty()
+
+                    st.success(f"✅ Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
 
                     # Store in session state
-                    st.session_state.azure_test_cases = test_cases
-                    st.session_state.azure_plan_id = int(test_plan_id)
-                    st.session_state.azure_total_suites = total_suites
+                    st.session_state.xray_test_cases = test_cases
+                    st.session_state.xray_test_exec_id = test_execution_id
                 else:
-                    st.warning("No test cases found in this Test Plan")
+                    st.warning(f"No test cases found in Test Execution {test_execution_id}")
 
             except Exception as e:
                 st.error(f"❌ Error: {str(e)}")
@@ -818,17 +837,16 @@ def display_azure_devops_section():
                     st.code(traceback.format_exc())
 
     # Display results and options (outside the fetch block to persist)
-    if st.session_state.get('azure_test_cases'):
-        test_cases = st.session_state.azure_test_cases
-        test_plan_id = st.session_state.azure_plan_id
-        total_suites = st.session_state.get('azure_total_suites', 0)
+    if st.session_state.get('xray_test_cases'):
+        test_cases = st.session_state.xray_test_cases
+        test_exec_id = st.session_state.xray_test_exec_id
 
         # Summary metrics
         st.markdown("---")
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
 
         with col1:
-            st.metric("Total Test Suites", total_suites)
+            st.metric("Test Execution", test_exec_id)
 
         with col2:
             st.metric("Total Test Cases", len(test_cases))
@@ -836,6 +854,31 @@ def display_azure_devops_section():
         with col3:
             total_steps = sum(tc.get('step_count', 0) for tc in test_cases)
             st.metric("Total Steps", total_steps)
+
+        with col4:
+            st.markdown("&nbsp;", unsafe_allow_html=True)  # Spacing
+            # Create a button-styled link that opens in new tab
+            st.markdown(
+                """
+                <a href="/ChromaDB_Viewer" target="_blank" style="
+                    display: inline-block;
+                    width: 100%;
+                    padding: 0.5rem 1rem;
+                    background-color: #f0f2f6;
+                    color: #31333F;
+                    text-align: center;
+                    text-decoration: none;
+                    border-radius: 0.5rem;
+                    border: 1px solid #e0e2e6;
+                    font-weight: 400;
+                    font-size: 1rem;
+                    transition: all 0.3s;
+                ">
+                    📊 View ChromaDB
+                </a>
+                """,
+                unsafe_allow_html=True
+            )
 
         # Display test cases table
         st.markdown("---")
@@ -845,9 +888,10 @@ def display_azure_devops_section():
         for idx, tc in enumerate(test_cases, start=1):
             df_list.append({
                 'S.No': idx,
-                'ID': tc.get('id'),
+                'Test Key': tc.get('key'),
                 'Title': tc.get('title'),
-                'Steps': tc.get('step_count')
+                'Type': tc.get('test_type', 'Manual'),
+                'Steps': tc.get('step_count', 0)
             })
 
         df = pd.DataFrame(df_list)
@@ -857,15 +901,15 @@ def display_azure_devops_section():
         st.markdown("---")
 
         # Generate Excel file once and store in session state
-        if 'excel_data' not in st.session_state or st.session_state.get('excel_plan_id') != test_plan_id:
+        if 'xray_excel_data' not in st.session_state or st.session_state.get('xray_excel_exec_id') != test_exec_id:
             try:
-                from azure_devops_client import AzureDevOpsClient
-                client = AzureDevOpsClient()
-                excel_file = client.export_to_excel(test_cases)
+                from xray_client import XrayCloudClient
+                xray_client = XrayCloudClient()
+                excel_file = xray_client.export_to_excel(test_cases, story_id=None)
 
                 with open(excel_file, 'rb') as f:
-                    st.session_state.excel_data = f.read()
-                    st.session_state.excel_plan_id = test_plan_id
+                    st.session_state.xray_excel_data = f.read()
+                    st.session_state.xray_excel_exec_id = test_exec_id
             except Exception as e:
                 st.error(f"❌ Error preparing Excel: {str(e)}")
 
@@ -873,69 +917,69 @@ def display_azure_devops_section():
 
         with col1:
             # Show download button
-            if st.session_state.get('excel_data'):
+            if st.session_state.get('xray_excel_data'):
                 from datetime import datetime
                 st.download_button(
                     label="📥 Download Excel",
-                    data=st.session_state.excel_data,
-                    file_name=f"test_cases_plan_{test_plan_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                    data=st.session_state.xray_excel_data,
+                    file_name=f"xray_test_cases_{test_exec_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     type="primary",
                     use_container_width=True,
-                    key="excel_download_btn"
+                    key="xray_excel_download_btn"
                 )
 
         with col2:
-            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="store_chromadb_btn"):
+            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="xray_store_chromadb_btn"):
                 try:
                     from chroma_storage import ChromaTestCaseStorage
                     chroma_storage = ChromaTestCaseStorage()
 
                     with st.spinner("Checking for duplicates..."):
                         # Check for duplicates first
-                        check_result = chroma_storage.check_duplicates(test_cases, test_plan_id)
+                        check_result = chroma_storage.check_duplicates(test_cases, test_exec_id)
                         new_cases = check_result['new_cases']
                         modified_cases = check_result['modified_cases']
                         duplicates = check_result['duplicates']
 
                     # Store check result in session state to persist
-                    st.session_state.chroma_check_result = f"✓ New test cases: {len(new_cases)} | Modified: {len(modified_cases)} | Duplicates (no changes): {len(duplicates)}"
+                    st.session_state.xray_chroma_check_result = f"✓ New test cases: {len(new_cases)} | Modified: {len(modified_cases)} | Duplicates (no changes): {len(duplicates)}"
 
                     # Ask user what to do if there are modified cases
-                    if modified_cases and not st.session_state.get('update_confirmed'):
+                    if modified_cases and not st.session_state.get('xray_update_confirmed'):
                         st.warning(f"⚠️ {len(modified_cases)} test case(s) already exist with different steps!")
 
                         col_a, col_b = st.columns(2)
 
                         with col_a:
-                            if st.button("🔄 Update Existing", type="primary", use_container_width=True, key="update_btn"):
-                                st.session_state.update_confirmed = True
-                                st.session_state.update_mode = True
+                            if st.button("🔄 Update Existing", type="primary", use_container_width=True, key="xray_update_btn"):
+                                st.session_state.xray_update_confirmed = True
+                                st.session_state.xray_update_mode = True
                                 st.rerun()
 
                         with col_b:
-                            if st.button("⏭️ Skip Modified", type="secondary", use_container_width=True, key="skip_btn"):
-                                st.session_state.update_confirmed = True
-                                st.session_state.update_mode = False
+                            if st.button("⏭️ Skip Modified", type="secondary", use_container_width=True, key="xray_skip_btn"):
+                                st.session_state.xray_update_confirmed = True
+                                st.session_state.xray_update_mode = False
                                 st.rerun()
 
                     else:
                         # Store based on user choice or if no modified cases
                         with st.spinner("Storing in ChromaDB..."):
-                            update_mode = st.session_state.get('update_mode', False)
-                            result = chroma_storage.store_test_cases(test_cases, test_plan_id, update_existing=update_mode)
+                            update_mode = st.session_state.get('xray_update_mode', False)
+                            result = chroma_storage.store_test_cases(test_cases, test_exec_id, update_existing=update_mode)
 
                         # Reset session state
-                        st.session_state.update_confirmed = False
-                        st.session_state.update_mode = False
+                        st.session_state.xray_update_confirmed = False
+                        st.session_state.xray_update_mode = False
 
                         # Update result message based on what was actually stored
                         total_stored = result['added'] + result['updated']
                         if total_stored > 0:
-                            st.session_state.chroma_check_result = f"✅ Successfully stored! Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
+                            st.session_state.xray_chroma_check_result = f"✅ Successfully stored! Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
                             st.balloons()
                         else:
-                            st.session_state.chroma_check_result = f"ℹ️ Not stored - All test cases already exist. Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
+                            st.session_state.xray_chroma_check_result = f"ℹ️ Not stored - All test cases already exist. Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
 
                         # Force rerun to refresh ChromaDB count
                         st.rerun()
@@ -944,8 +988,8 @@ def display_azure_devops_section():
                     st.error(f"❌ Error: {str(e)}")
 
     # Display persistent check result message OUTSIDE columns (below buttons, above table)
-    if st.session_state.get('chroma_check_result'):
-        st.success(st.session_state.chroma_check_result)
+    if st.session_state.get('xray_chroma_check_result'):
+        st.success(st.session_state.xray_chroma_check_result)
 
 
 def display_label_search_section(jira_service: JiraService):
@@ -1291,7 +1335,10 @@ def display_search_section(jira_service: JiraService):
                 st.warning("Please enter a JQL query")
 
 
-def display_story_test_suite_mapping_section(jira_service: JiraService):
+# Removed Azure DevOps Test Suite Mapping Section
+# This functionality was replaced with Xray Test Cases integration
+
+def _old_azure_devops_mapping_removed(jira_service: JiraService):
     """Display Story to Test Suite mapping section"""
     st.header("🔗 Map JIRA Story to Azure Test Suite")
 
@@ -1615,11 +1662,10 @@ def main():
         return
 
     # Create tabs for different sections
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "Sprint Stories",
         "Story Details",
-        "Story → Test Suite Mapping",
-        "Azure DevOps Test Cases",
+        "Xray Test Cases",
         "Search by Label",
         "Advanced Search"
     ])
@@ -1631,15 +1677,12 @@ def main():
         display_issue_details_section(st.session_state.jira_service)
 
     with tab3:
-        display_story_test_suite_mapping_section(st.session_state.jira_service)
+        display_xray_test_cases_section()
 
     with tab4:
-        display_azure_devops_section()
-
-    with tab5:
         display_label_search_section(st.session_state.jira_service)
 
-    with tab6:
+    with tab5:
         display_search_section(st.session_state.jira_service)
 
     # Footer
