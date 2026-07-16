@@ -29,11 +29,24 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
     Returns:
         Formatted text string
     """
+    if not adf_content:
+        return ""
+
     if not isinstance(adf_content, dict):
         return str(adf_content)
 
-    def parse_node(node: Dict[str, Any], level: int = 0) -> str:
+    # Check if it's already a valid ADF document
+    if adf_content.get("type") != "doc" and "content" not in adf_content:
+        # Try to extract meaningful text from unknown structure
+        if "text" in adf_content:
+            return str(adf_content.get("text"))
+        return str(adf_content)
+
+    def parse_node(node: Dict[str, Any], level: int = 0, list_index: int = None) -> str:
         """Recursively parse ADF nodes"""
+        if not node:
+            return ""
+
         if not isinstance(node, dict):
             return str(node)
 
@@ -100,8 +113,11 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
             for child in content:
                 item_text += parse_node(child, level + 1)
             indent = "  " * level
-            # Use bullet point for better display
-            result += f"{indent}• {item_text.strip()}\n"
+            # Use numbered list if list_index provided, otherwise bullet
+            if list_index is not None:
+                result += f"{indent}{list_index}. {item_text.strip()}\n"
+            else:
+                result += f"{indent}• {item_text.strip()}\n"
 
         elif node_type == "codeBlock":
             # Code block
@@ -151,6 +167,39 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
         elif node_type == "table":
             # Table - skip complex rendering for now
             result += "\n[Table content not displayed]\n\n"
+
+        elif node_type == "panel":
+            # Panel (info box, warning box, etc.)
+            panel_type = attrs.get("panelType", "info")
+            panel_text = ""
+            for child in content:
+                panel_text += parse_node(child, level)
+            # Add emoji based on panel type
+            panel_emoji = {"info": "ℹ️", "note": "📝", "warning": "⚠️", "error": "❌", "success": "✅"}
+            emoji = panel_emoji.get(panel_type, "📌")
+            result += f"{emoji} {panel_text.strip()}\n\n"
+
+        elif node_type == "expand":
+            # Expandable section
+            title = attrs.get("title", "Details")
+            expand_text = ""
+            for child in content:
+                expand_text += parse_node(child, level)
+            result += f"▶ {title}\n{expand_text}\n"
+
+        elif node_type == "taskList":
+            # Task list
+            for child in content:
+                result += parse_node(child, level)
+
+        elif node_type == "taskItem":
+            # Task item (checkbox)
+            checked = attrs.get("state") == "DONE"
+            checkbox = "[x]" if checked else "[ ]"
+            task_text = ""
+            for child in content:
+                task_text += parse_node(child, level)
+            result += f"{checkbox} {task_text.strip()}\n"
 
         else:
             # Unknown node type - try to process content if it exists
