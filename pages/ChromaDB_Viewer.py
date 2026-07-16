@@ -221,7 +221,7 @@ try:
 
 
     else:
-        st.info("No test cases stored in ChromaDB yet. Go to 'Azure DevOps Test Cases' tab to fetch and store test cases.")
+        st.info("No test cases stored in ChromaDB yet. Go to 'Xray Test Cases' tab to fetch and store test cases.")
 
 except Exception as e:
     st.error(f"Error accessing ChromaDB: {str(e)}")
