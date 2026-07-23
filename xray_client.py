@@ -8,6 +8,14 @@ from typing import Dict, List
 from config import Config
 import re
 import html
+import time
+
+# ANSI color codes for console output
+class Colors:
+    GREEN = '\033[92m'
+    CYAN = '\033[96m'
+    YELLOW = '\033[93m'
+    RESET = '\033[0m'
 
 
 class XrayCloudClient:
@@ -41,7 +49,7 @@ class XrayCloudClient:
             response = requests.post(auth_url, json=payload, timeout=30)
             response.raise_for_status()
             self.token = response.text.strip('"')  # Remove quotes from token
-            print(f"✓ Authenticated with Xray Cloud API")
+            print(f"{Colors.GREEN}✓ Authenticated with Xray Cloud API{Colors.RESET}\n")
             return self.token
         except requests.exceptions.RequestException as e:
             raise Exception(f"Xray authentication failed: {str(e)}")
@@ -56,6 +64,8 @@ class XrayCloudClient:
         Returns:
             List of test case keys
         """
+        start_time = time.time()
+
         if not self.token:
             self.authenticate()
 
@@ -116,7 +126,8 @@ class XrayCloudClient:
                     if test_key:
                         test_keys.append(test_key)
 
-            print(f"✓ Found {len(test_keys)} tests in Test Execution {test_execution_key}")
+            elapsed_time = time.time() - start_time
+            print(f"Fetching {len(test_keys)} tests in Sub Test Execution: {Colors.CYAN}{elapsed_time:.2f}s{Colors.RESET}\n")
             return test_keys
 
         except requests.exceptions.RequestException as e:
@@ -132,6 +143,8 @@ class XrayCloudClient:
         Returns:
             Test case details with steps
         """
+        start_time = time.time()
+
         if not self.token:
             self.authenticate()
 
@@ -206,7 +219,7 @@ class XrayCloudClient:
                     'Expected Result': expected
                 })
 
-            return {
+            result = {
                 'id': test_data.get('issueId'),
                 'key': jira_data.get('key'),
                 'title': jira_data.get('summary'),
@@ -215,6 +228,10 @@ class XrayCloudClient:
                 'steps': steps,
                 'step_count': len(steps)
             }
+
+            elapsed_time = time.time() - start_time
+            print(f"Test Case {test_key} Fetching: {Colors.CYAN}{elapsed_time:.2f}s{Colors.RESET}")
+            return result
 
         except requests.exceptions.RequestException as e:
             raise Exception(f"Failed to get test details for {test_key}: {str(e)}")
@@ -308,5 +325,6 @@ class XrayCloudClient:
                 max_length = max(df[col].astype(str).apply(len).max(), len(col)) + 2
                 worksheet.column_dimensions[chr(65 + idx)].width = min(max_length, 80)
 
-        print(f"\n✓ Excel file created: {output_file}")
+        print(f"\n=================================\n")
+        print(f"{Colors.GREEN}✓ Excel file created: {output_file}{Colors.RESET}\n")
         return output_file

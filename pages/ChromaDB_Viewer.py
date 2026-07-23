@@ -73,7 +73,7 @@ try:
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.button("✅ Yes, Delete All", type="primary", use_container_width=True):
+            if st.button("✅ Yes, Delete All", type="primary", width='stretch'):
                 all_ids = storage.collection.get()['ids']
                 if all_ids:
                     storage.collection.delete(ids=all_ids)
@@ -83,7 +83,7 @@ try:
                     st.info("ChromaDB is already empty")
 
         with col2:
-            if st.button("❌ Cancel", type="secondary", use_container_width=True):
+            if st.button("❌ Cancel", type="secondary", width='stretch'):
                 st.rerun()
 
     # Show button to trigger dialog
@@ -168,7 +168,7 @@ try:
                 data=csv,
                 file_name="chromadb_test_cases.csv",
                 mime="text/csv",
-                use_container_width=True
+                width='stretch'
             )
 
         # Display all records
@@ -181,7 +181,7 @@ try:
         # Display table
         st.dataframe(
             df_display,
-            use_container_width=True,
+            width='stretch',
             height=600,
             hide_index=True,
             column_config={

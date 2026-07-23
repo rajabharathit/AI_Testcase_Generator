@@ -6,6 +6,14 @@ import requests
 from typing import Dict, List, Optional, Any
 from requests.auth import HTTPBasicAuth
 from config import Config
+import time
+
+# ANSI color codes for console output
+class Colors:
+    GREEN = '\033[92m'
+    CYAN = '\033[96m'
+    YELLOW = '\033[93m'
+    RESET = '\033[0m'
 
 
 class JiraService:
@@ -14,7 +22,7 @@ class JiraService:
     def __init__(self, base_url: str = None, email: str = None, api_token: str = None):
         """
         Initialize Jira Service
-        
+
         Args:
             base_url: Jira base URL (e.g., https://your-domain.atlassian.net)
             email: Jira account email
@@ -28,25 +36,26 @@ class JiraService:
             "Accept": "application/json",
             "Content-Type": "application/json"
         }
+        self._authenticated = False
     
     def _make_request(self, method: str, endpoint: str, params: Dict = None, data: Dict = None) -> Dict:
         """
         Make HTTP request to Jira API
-        
+
         Args:
             method: HTTP method (GET, POST, etc.)
             endpoint: API endpoint
             params: Query parameters
             data: Request body data
-            
+
         Returns:
             Response JSON data
-            
+
         Raises:
             Exception: If request fails
         """
         url = f"{self.base_url}{endpoint}"
-        
+
         try:
             response = requests.request(
                 method=method,
@@ -58,6 +67,12 @@ class JiraService:
                 timeout=30
             )
             response.raise_for_status()
+
+            # Print authentication success only once on first successful request
+            if not self._authenticated:
+                print(f"{Colors.GREEN}✓ Authenticated with JIRA API{Colors.RESET}\n")
+                self._authenticated = True
+
             return response.json() if response.text else {}
         except requests.exceptions.RequestException as e:
             raise Exception(f"API request failed: {str(e)}")
@@ -115,6 +130,8 @@ class JiraService:
         Returns:
             Issue data
         """
+        start_time = time.time()
+
         params = {}
 
         if fields:
@@ -125,13 +142,19 @@ class JiraService:
         # Try API v3 first, fallback to v2 if needed
         try:
             endpoint = f"/rest/api/3/issue/{issue_key}"
-            return self._make_request("GET", endpoint, params=params)
+            result = self._make_request("GET", endpoint, params=params)
+            # Store timing in instance variable for combined log
+            self._story_fetch_time = time.time() - start_time
+            return result
         except Exception as e:
             if "404" in str(e) or "400" in str(e):
                 # Try API v2 as fallback
                 try:
                     endpoint = f"/rest/api/2/issue/{issue_key}"
-                    return self._make_request("GET", endpoint, params=params)
+                    result = self._make_request("GET", endpoint, params=params)
+                    # Store timing in instance variable for combined log
+                    self._story_fetch_time = time.time() - start_time
+                    return result
                 except Exception:
                     # Re-raise the original exception
                     raise e

@@ -7,7 +7,20 @@ import pandas as pd
 from jira_service import JiraService
 from config import Config
 from typing import Dict, List, Any
+import time
+import warnings
+import logging
 
+# ANSI color codes for console output
+class Colors:
+    GREEN = '\033[92m'
+    CYAN = '\033[96m'
+    YELLOW = '\033[93m'
+    RESET = '\033[0m'
+
+# Suppress Arrow serialization warnings (expected behavior for mixed-type columns)
+warnings.filterwarnings('ignore', category=UserWarning, module='streamlit.dataframe_util')
+logging.getLogger('streamlit.dataframe_util').setLevel(logging.ERROR)
 
 # Page configuration
 st.set_page_config(
@@ -373,7 +386,7 @@ def display_sprint_section(jira_service: JiraService):
         # Display table with clickable rows
         st.dataframe(
             filtered_df,
-            use_container_width=True,
+            width='stretch',
             hide_index=True,
             column_config={
                 "Key": st.column_config.TextColumn("Issue Key", width="small"),
@@ -718,7 +731,7 @@ def display_chromadb_viewer():
                 })
 
             df = pd.DataFrame(df_list)
-            st.dataframe(df, use_container_width=True, height=400)
+            st.dataframe(df, width='stretch', height=400)
 
             # Show document content for selected test case
             st.markdown("---")
@@ -757,7 +770,7 @@ def display_chromadb_viewer():
             with col2:
                 st.write("")
                 st.write("")
-                search_button = st.button("Search", type="primary", use_container_width=True)
+                search_button = st.button("Search", type="primary", width='stretch')
 
             if search_button and search_query:
                 with st.spinner("Searching..."):
@@ -843,7 +856,7 @@ def display_xray_test_cases_section():
 
     with col2:
         st.write("")
-        fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", use_container_width=True)
+        fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", width='stretch')
 
     if fetch_tests and story_id:
         with st.spinner(f"Fetching story {story_id} and linked test executions..."):
@@ -861,6 +874,8 @@ def display_xray_test_cases_section():
                     st.success(f"✅ Story {story_id} found: {fields.get('summary', 'N/A')}")
 
                     # Step 2: Look for Sub-Test Executions in subtasks
+                    start_time = time.time()
+
                     subtasks = fields.get('subtasks', [])
                     test_executions = []
 
@@ -872,6 +887,13 @@ def display_xray_test_cases_section():
                                 'summary': subtask.get('fields', {}).get('summary'),
                                 'type': subtask_type
                             })
+
+                    elapsed_time = time.time() - start_time
+
+                    # Combine story fetching and sub test execution timing
+                    total_time = jira_service._story_fetch_time + elapsed_time
+                    print(f"Story Fetching and Sub Test Execution: {Colors.CYAN}{total_time:.2f}s{Colors.RESET}\n")
+                    print("=================================\n")
 
                     if not test_executions:
                         st.warning(f"⚠️ No Test Executions found linked to story {story_id}")
@@ -900,12 +922,19 @@ def display_xray_test_cases_section():
                                 progress_bar = st.progress(0)
                                 status_text = st.empty()
 
+                                # Start timing for total test case fetching
+                                total_fetch_start = time.time()
+
                                 for idx, test_key in enumerate(test_keys):
                                     status_text.text(f"Fetching test {idx + 1} of {len(test_keys)}: {test_key}")
                                     progress_bar.progress((idx + 1) / len(test_keys))
 
                                     test_details = xray_client.get_test_details_with_steps(test_key)
                                     test_cases.append(test_details)
+
+                                # Calculate and log total test case fetching time
+                                total_fetch_time = time.time() - total_fetch_start
+                                print(f"\nTotal Test Case Fetching: {Colors.YELLOW}{total_fetch_time:.2f}s{Colors.RESET}\n")
 
                                 progress_bar.empty()
                                 status_text.empty()
@@ -993,7 +1022,7 @@ def display_xray_test_cases_section():
             })
 
         df = pd.DataFrame(df_list)
-        st.dataframe(df, use_container_width=True, height=400, hide_index=True)
+        st.dataframe(df, width='stretch', height=400, hide_index=True)
 
         # Export and Storage options
         st.markdown("---")
@@ -1023,12 +1052,12 @@ def display_xray_test_cases_section():
                     file_name=f"xray_test_cases_{test_exec_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     type="primary",
-                    use_container_width=True,
+                    width='stretch',
                     key="xray_excel_download_btn"
                 )
 
         with col2:
-            if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="xray_store_chromadb_btn"):
+            if st.button("💾 Store in ChromaDB", type="secondary", width='stretch', key="xray_store_chromadb_btn"):
                 try:
                     from chroma_storage import ChromaTestCaseStorage
                     chroma_storage = ChromaTestCaseStorage()
@@ -1050,13 +1079,13 @@ def display_xray_test_cases_section():
                         col_a, col_b = st.columns(2)
 
                         with col_a:
-                            if st.button("🔄 Update Existing", type="primary", use_container_width=True, key="xray_update_btn"):
+                            if st.button("🔄 Update Existing", type="primary", width='stretch', key="xray_update_btn"):
                                 st.session_state.xray_update_confirmed = True
                                 st.session_state.xray_update_mode = True
                                 st.rerun()
 
                         with col_b:
-                            if st.button("⏭️ Skip Modified", type="secondary", use_container_width=True, key="xray_skip_btn"):
+                            if st.button("⏭️ Skip Modified", type="secondary", width='stretch', key="xray_skip_btn"):
                                 st.session_state.xray_update_confirmed = True
                                 st.session_state.xray_update_mode = False
                                 st.rerun()
@@ -1109,9 +1138,9 @@ def display_label_search_section(jira_service: JiraService):
         st.write("")  # Spacing
         col2a, col2b = st.columns(2)
         with col2a:
-            search_label = st.button("Search by Label", type="primary", use_container_width=True)
+            search_label = st.button("Search by Label", type="primary", width='stretch')
         with col2b:
-            if st.button("Clear Search", use_container_width=True):
+            if st.button("Clear Search", width='stretch'):
                 # Clear all search-related session state
                 for key in list(st.session_state.keys()):
                     if 'label_search' in key or 'label_' in key:
@@ -1338,7 +1367,7 @@ def display_label_search_section(jira_service: JiraService):
                     # Display filtered table
                     st.dataframe(
                         filtered_df,
-                        use_container_width=True,
+                        width='stretch',
                         hide_index=True,
                         column_config={
                             "Key": st.column_config.TextColumn("Issue Key", width="small"),
@@ -1425,7 +1454,7 @@ def display_search_section(jira_service: JiraService):
                                 })
 
                             df = pd.DataFrame(results_list)
-                            st.dataframe(df, use_container_width=True, hide_index=True)
+                            st.dataframe(df, width='stretch', hide_index=True)
 
                     except Exception as e:
                         st.error(f"Search failed: {str(e)}")
@@ -1458,7 +1487,7 @@ def _old_azure_devops_mapping_removed(jira_service: JiraService):
     with col2:
         st.write("")  # Spacing
         st.write("")  # Spacing
-        fetch_story_btn = st.button("🔍 Fetch Story", type="primary", use_container_width=True, key="fetch_story_for_mapping")
+        fetch_story_btn = st.button("🔍 Fetch Story", type="primary", width='stretch', key="fetch_story_for_mapping")
 
     # Fetch story details
     if fetch_story_btn and story_id:
@@ -1539,7 +1568,7 @@ def _old_azure_devops_mapping_removed(jira_service: JiraService):
             with col2:
                 st.write("")  # Spacing
                 st.write("")  # Spacing
-                fetch_tests_btn = st.button("📋 Fetch Test Cases", type="primary", use_container_width=True, key="fetch_tests_for_mapping")
+                fetch_tests_btn = st.button("📋 Fetch Test Cases", type="primary", width='stretch', key="fetch_tests_for_mapping")
         else:
             fetch_tests_btn = False
             test_suite_id = None
@@ -1616,7 +1645,7 @@ def _old_azure_devops_mapping_removed(jira_service: JiraService):
             with col4:
                 st.write("")  # Spacing
                 st.write("")  # Spacing
-                st.link_button("📊 View ChromaDB", "/ChromaDB_Viewer", use_container_width=True)
+                st.link_button("📊 View ChromaDB", "/ChromaDB_Viewer", width='stretch')
 
             # Display table
             df_list = []
@@ -1629,7 +1658,7 @@ def _old_azure_devops_mapping_removed(jira_service: JiraService):
                 })
 
             df = pd.DataFrame(df_list)
-            st.dataframe(df, use_container_width=True, height=400, hide_index=True)
+            st.dataframe(df, width='stretch', height=400, hide_index=True)
 
             # Export and Storage options with Story mapping
             st.markdown("---")
@@ -1659,12 +1688,12 @@ def _old_azure_devops_mapping_removed(jira_service: JiraService):
                         file_name=f"story_{story['key']}_suite_{test_suite_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         type="primary",
-                        use_container_width=True,
+                        width='stretch',
                         key="mapping_excel_download_btn"
                     )
 
             with col2:
-                if st.button("💾 Store in ChromaDB", type="secondary", use_container_width=True, key="store_mapping_chromadb_btn"):
+                if st.button("💾 Store in ChromaDB", type="secondary", width='stretch', key="store_mapping_chromadb_btn"):
                     try:
                         from chroma_storage import ChromaTestCaseStorage
                         chroma_storage = ChromaTestCaseStorage()
