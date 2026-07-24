@@ -49,6 +49,11 @@ st.markdown("""
 st.title("📊 ChromaDB Viewer - 3-Collection Architecture")
 st.markdown("View Stories, Test Cases, and Test Steps stored in ChromaDB")
 
+# Console log for page access
+print("="*80, flush=True)
+print("📊 ChromaDB Viewer Page Opened", flush=True)
+print("="*80, flush=True)
+
 try:
     # Import without caching
     import sys
@@ -58,10 +63,12 @@ try:
     from chroma_storage import ChromaTestCaseStorage
 
     storage = ChromaTestCaseStorage()
+    print("✓ ChromaDB storage initialized", flush=True)
 
     # Get statistics with error handling
     try:
         stats = storage.get_statistics()
+        print(f"📊 Statistics: {stats['total_stories']} Stories, {stats['total_test_cases']} Test Cases, {stats['total_test_steps']} Test Steps", flush=True)
     except Exception as e:
         st.error(f"Error getting statistics: {e}")
         stats = {
@@ -86,6 +93,7 @@ try:
     # Add Clear ChromaDB button with modal dialog
     @st.dialog("⚠️ Delete All Data from ChromaDB?")
     def confirm_delete():
+        print("\n⚠️  Delete All Data Dialog Opened", flush=True)
         st.write("Are you sure you want to delete all Stories, Test Cases, and Test Steps from ChromaDB?")
         st.write("**This action cannot be undone!**")
 
@@ -93,16 +101,24 @@ try:
 
         with col1:
             if st.button("✅ Yes, Delete All", type="primary", width='stretch'):
+                print("="*80, flush=True)
+                print("🗑️  User Confirmed: DELETE ALL DATA", flush=True)
+                print("="*80, flush=True)
                 storage.clear_all_collections()
+                print("✅ All ChromaDB collections cleared successfully", flush=True)
+                print("="*80, flush=True)
                 st.success(f"✅ Deleted all data from all collections!")
                 st.rerun()
 
         with col2:
             if st.button("❌ Cancel", type="secondary", width='stretch'):
+                print("ℹ️  User Cancelled: Delete operation cancelled", flush=True)
+                print("="*80, flush=True)
                 st.rerun()
 
     # Show button to trigger dialog
     if st.button("🗑️ Clear All ChromaDB Data", type="secondary"):
+        print("\n🗑️'Clear All ChromaDB Data' button clicked", flush=True)
         confirm_delete()
 
     # Create tabs for 3 collections
@@ -110,10 +126,16 @@ try:
 
     # ==================== TAB 1: STORIES ====================
     with tab1:
+        # Log tab access only once per session
+        if 'stories_tab_logged' not in st.session_state:
+            print("\n📚 Stories Tab Accessed", flush=True)
+            st.session_state.stories_tab_logged = True
+
         st.markdown("---")
         st.subheader("📚 All Stories")
 
         all_stories = storage.get_all_stories()
+        print(f"   Retrieved {len(all_stories)} stories from ChromaDB", flush=True)
 
         if len(all_stories) > 0:
             # Create DataFrame for stories
@@ -157,13 +179,14 @@ try:
             with col2:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
-                st.download_button(
+                if st.download_button(
                     label="📥 CSV",
                     data=csv,
                     file_name="chromadb_stories.csv",
                     mime="text/csv",
                     width='stretch'
-                )
+                ):
+                    print(f"📥 CSV Download: chromadb_stories.csv ({len(all_stories)} stories)", flush=True)
 
             st.caption(f"Showing all {len(all_stories)} stories")
 
@@ -186,10 +209,16 @@ try:
 
     # ==================== TAB 2: TEST CASES ====================
     with tab2:
+        # Log tab access only once per session
+        if 'test_cases_tab_logged' not in st.session_state:
+            print("\n📋 Test Cases Tab Accessed", flush=True)
+            st.session_state.test_cases_tab_logged = True
+
         st.markdown("---")
         st.subheader("📋 All Test Cases")
 
         all_test_cases = storage.get_all_test_cases_new()
+        print(f"   Retrieved {len(all_test_cases)} test cases from ChromaDB", flush=True)
 
         if len(all_test_cases) > 0:
             # Create DataFrame for test cases
@@ -218,13 +247,14 @@ try:
             with col2:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
-                st.download_button(
+                if st.download_button(
                     label="📥 CSV",
                     data=csv,
                     file_name="chromadb_test_cases.csv",
                     mime="text/csv",
                     width='stretch'
-                )
+                ):
+                    print(f"📥 CSV Download: chromadb_test_cases.csv ({len(all_test_cases)} test cases)", flush=True)
 
             st.caption(f"Showing all {len(all_test_cases)} test cases")
 
@@ -246,10 +276,16 @@ try:
 
     # ==================== TAB 3: TEST STEPS ====================
     with tab3:
+        # Log tab access only once per session
+        if 'test_steps_tab_logged' not in st.session_state:
+            print("\n📝 Test Steps Tab Accessed", flush=True)
+            st.session_state.test_steps_tab_logged = True
+
         st.markdown("---")
         st.subheader("📝 All Test Steps")
 
         all_test_steps = storage.get_all_test_steps_new()
+        print(f"   Retrieved {len(all_test_steps)} test steps from ChromaDB", flush=True)
 
         if len(all_test_steps) > 0:
             # Create DataFrame for test steps
@@ -280,13 +316,14 @@ try:
             with col2:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
-                st.download_button(
+                if st.download_button(
                     label="📥 CSV",
                     data=csv,
                     file_name="chromadb_test_steps.csv",
                     mime="text/csv",
                     width='stretch'
-                )
+                ):
+                    print(f"📥 CSV Download: chromadb_test_steps.csv ({len(all_test_steps)} test steps)", flush=True)
 
             st.caption(f"Showing all {len(all_test_steps)} test steps")
 

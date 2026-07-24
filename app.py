@@ -978,65 +978,164 @@ def display_xray_test_cases_section():
 
         with col2:
             if st.button("💾 Store in ChromaDB", type="secondary", width='stretch', key="xray_store_chromadb_btn"):
+                # Set flag to show modal
+                st.session_state.show_storage_modal = True
+                st.rerun()
+
+        # Show storage modal if flag is set
+        if st.session_state.get('show_storage_modal', False):
+            @st.dialog("💾 Storing in ChromaDB", width="large")
+            def storage_modal():
+                # Add custom CSS for centered content, styling, and hide close button
+                st.markdown("""
+                <style>
+                    /* Center the dialog content */
+                    div[data-testid="stDialog"] > div {
+                        max-width: 600px;
+                        margin: 0 auto;
+                    }
+                    /* Disable background interactions */
+                    div[data-testid="stDialog"] {
+                        backdrop-filter: blur(3px);
+                    }
+                    /* Hide the X close button */
+                    button[aria-label="Close"] {
+                        display: none !important;
+                    }
+                </style>
+                """, unsafe_allow_html=True)
+
+                # Centered header with icon
+                st.markdown("""
+                    <div style="text-align: center; padding: 20px 0;">
+                        <h2>💾 Storing Data in ChromaDB</h2>
+                        <p style="color: #666;">Please wait while we save your data...</p>
+                        <p style="color: #ff6b6b; font-weight: bold;">⚠️ Do not close or navigate away</p>
+                    </div>
+                """, unsafe_allow_html=True)
+
+                st.markdown("---")
+
                 try:
                     from chroma_storage import ChromaTestCaseStorage
                     chroma_storage = ChromaTestCaseStorage()
 
-                    # Store using new 3-collection architecture (always update existing)
-                    with st.spinner("Storing in ChromaDB (3-Collection Architecture)..."):
-                        # Get story information from session state
-                        story_id_from_session = st.session_state.get('xray_story_id', story_id)
-                        story_title = st.session_state.get('xray_story_summary', 'No title')
-                        story_description = st.session_state.get('xray_story_description', '')
-                        story_acceptance_criteria = st.session_state.get('xray_story_acceptance_criteria', '')
+                    # Get story information from session state
+                    story_id_from_session = st.session_state.get('xray_story_id', story_id)
+                    story_title = st.session_state.get('xray_story_summary', 'No title')
+                    story_description = st.session_state.get('xray_story_description', '')
+                    story_acceptance_criteria = st.session_state.get('xray_story_acceptance_criteria', '')
+                    test_exec_id = st.session_state.get('xray_test_exec_id', '')
 
-                        # Get test execution IDs from session state
-                        test_exec_id = st.session_state.get('xray_test_exec_id', '')
+                    # Combine description and acceptance criteria
+                    full_description = f"Description:\n{story_description}\n\nAcceptance Criteria:\n{story_acceptance_criteria}"
 
-                        # Combine description and acceptance criteria
-                        full_description = f"Description:\n{story_description}\n\nAcceptance Criteria:\n{story_acceptance_criteria}"
+                    # Clean console output
+                    print(f"\nStory Key: {story_id_from_session}")
+                    print(f"Story Title: {story_title}")
+                    print(f"Sub Execution: {test_exec_id}")
+                    print(f"Test Case Count: {len(test_cases)}\n")
 
-                        # Clean console output
-                        print(f"\nStory Key: {story_id_from_session}")
-                        print(f"Story Title: {story_title}")
-                        print(f"Sub Execution: {test_exec_id}")
-                        print(f"Test Case Count: {len(test_cases)}\n")
+                    # Create centered progress indicators with styling
+                    st.markdown("""
+                        <div style="text-align: center; padding: 10px 0;">
+                            <p style="font-size: 16px; color: #555;">Processing your data...</p>
+                        </div>
+                    """, unsafe_allow_html=True)
 
-                        # Store in 3 collections (update existing by default)
-                        result = chroma_storage.store_complete_story_with_tests(
-                            story_key=story_id_from_session,
-                            story_summary=story_title,
-                            story_description=full_description,
-                            test_cases_list=test_cases,
-                            update_existing=True  # Always update if exists
-                        )
+                    # Progress bar
+                    progress_bar = st.progress(0)
 
-                    # Create detailed result message with breakdown
-                    story_skipped = 1 - result['story_added'] - result['story_updated']
-                    tc_skipped = len(test_cases) - result['test_cases_added'] - result['test_cases_updated']
+                    # Status text (centered)
+                    status_container = st.container()
+                    with status_container:
+                        status_text = st.empty()
 
-                    # Count total test steps
-                    total_steps = sum(len(tc.get('steps', [])) for tc in test_cases)
-                    steps_skipped = total_steps - result['test_steps_added'] - result['test_steps_updated']
+                    # Define progress callbacks
+                    def update_progress(progress: float):
+                        progress_bar.progress(progress)
 
-                    # Build detailed message
-                    message = "📊 **ChromaDB Storage Results:**\n\n"
-                    message += f"**Stories:** {result['story_added']} added, {result['story_updated']} updated, {story_skipped} skipped\n\n"
-                    message += f"**Test Cases:** {result['test_cases_added']} added, {result['test_cases_updated']} updated, {tc_skipped} skipped\n\n"
-                    message += f"**Test Steps:** {result['test_steps_added']} added, {result['test_steps_updated']} updated, {steps_skipped} skipped"
+                    def update_status(status: str):
+                        # Centered status text with icon
+                        status_text.markdown(f"""
+                            <div style="text-align: center; padding: 10px 0;">
+                                <p style="font-size: 18px; font-weight: bold; color: #1f77b4;">
+                                    {status}
+                                </p>
+                            </div>
+                        """, unsafe_allow_html=True)
 
-                    st.session_state.xray_chroma_check_result = message
+                    # Store in 3 collections with progress tracking
+                    result = chroma_storage.store_complete_story_with_tests(
+                        story_key=story_id_from_session,
+                        story_summary=story_title,
+                        story_description=full_description,
+                        test_cases_list=test_cases,
+                        update_existing=True,
+                        progress_callback=update_progress,
+                        status_callback=update_status
+                    )
 
-                    # Show balloons only if something was added
-                    total_added = result['story_added'] + result['test_cases_added'] + result['test_steps_added']
-                    if total_added > 0:
-                        st.balloons()
+                    # Clear progress indicators
+                    progress_bar.empty()
+                    status_text.empty()
+
+                    # Show success message briefly
+                    st.markdown("""
+                        <div style="text-align: center; padding: 20px 0;">
+                            <h3 style="color: #28a745;">✅ Storage Completed Successfully!</h3>
+                        </div>
+                    """, unsafe_allow_html=True)
+
+                    # Store result in session state
+                    st.session_state.storage_result = result
+                    st.session_state.test_cases_count = len(test_cases)
+                    st.session_state.total_steps_count = sum(len(tc.get('steps', [])) for tc in test_cases)
+
+                    # Auto-close modal after success
+                    import time
+                    time.sleep(0.5)  # Brief pause to show success message
+                    st.session_state.show_storage_modal = False
+                    st.rerun()
 
                 except Exception as e:
                     st.error(f"❌ Error: {str(e)}")
                     import traceback
                     with st.expander("Error Details"):
                         st.code(traceback.format_exc())
+
+                    # Auto-close after showing error for 3 seconds
+                    import time
+                    time.sleep(3)
+                    st.session_state.show_storage_modal = False
+                    st.rerun()
+
+            # Show the modal
+            storage_modal()
+
+        # Show results after modal is closed
+        if st.session_state.get('storage_result') and not st.session_state.get('show_storage_modal', False):
+            result = st.session_state.storage_result
+            test_cases_count = st.session_state.get('test_cases_count', 0)
+            total_steps = st.session_state.get('total_steps_count', 0)
+
+            # Create detailed result message with breakdown
+            story_skipped = 1 - result['story_added'] - result['story_updated']
+            tc_skipped = test_cases_count - result['test_cases_added'] - result['test_cases_updated']
+            steps_skipped = total_steps - result['test_steps_added'] - result['test_steps_updated']
+
+            # Build detailed message
+            message = "📊 **ChromaDB Storage Results:**\n\n"
+            message += f"**Stories:** {result['story_added']} added, {result['story_updated']} updated, {story_skipped} skipped\n\n"
+            message += f"**Test Cases:** {result['test_cases_added']} added, {result['test_cases_updated']} updated, {tc_skipped} skipped\n\n"
+            message += f"**Test Steps:** {result['test_steps_added']} added, {result['test_steps_updated']} updated, {steps_skipped} skipped"
+
+            st.session_state.xray_chroma_check_result = message
+
+            # Show balloons only if something was added
+            total_added = result['story_added'] + result['test_cases_added'] + result['test_steps_added']
+            if total_added > 0:
+                st.balloons()
 
     # Display persistent check result message OUTSIDE columns (below buttons, above table)
     if st.session_state.get('xray_chroma_check_result'):

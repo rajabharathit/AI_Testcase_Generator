@@ -39,3 +39,7 @@ Thumbs.db
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ChromaDB - Database files
+chroma_db/
+*.sqlite3

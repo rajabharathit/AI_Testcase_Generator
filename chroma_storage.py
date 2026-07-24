@@ -25,16 +25,21 @@ class ChromaTestCaseStorage:
         text = html.unescape(text)
 
         # Fix common Windows-1252 to UTF-8 encoding issues from JIRA/Excel
+        # These are multi-character patterns that appear when text is incorrectly decoded
         replacements = {
-            # Bullet points
-            'â€¢': '•',
+            # Bullet points - MOST COMMON ISSUE
+            'â€¢': '•',  # This is THE EXACT pattern you're seeing!
             '\u2022': '•',
+            'â— ': '•',
+            'â—\u008f': '•',
 
             # Dashes
             'â€"': '—',  # Em dash
             'â€"': '–',  # En dash
+            'â€"': '−',  # Minus
             '\u2013': '–',  # En dash
             '\u2014': '—',  # Em dash
+            '\u2212': '−',  # Minus
 
             # Quotes
             'â€˜': ''',  # Left single quote
@@ -53,6 +58,19 @@ class ChromaTestCaseStorage:
             # Spaces
             '\u00a0': ' ',  # Non-breaking space
             '\xa0': ' ',    # Non-breaking space (another form)
+            '\u202f': ' ',  # Narrow no-break space
+
+            # Apostrophe variations
+            'â€™': "'",
+            '\u2019': "'",
+
+            # Fractions and symbols
+            'Â½': '½',
+            'Â¼': '¼',
+            'Â¾': '¾',
+            'Â°': '°',
+            'Â©': '©',
+            'Â®': '®',
 
             # Remove standalone Â (appears before special chars in UTF-8 issues)
             'Â': '',
@@ -60,15 +78,17 @@ class ChromaTestCaseStorage:
             # Other common issues
             '\u200b': '',  # Zero-width space
             '\ufeff': '',  # BOM character
+            '\u00ad': '',  # Soft hyphen
         }
 
-        for old, new in replacements.items():
+        # Apply replacements - ORDER MATTERS! Do longer patterns first
+        for old, new in sorted(replacements.items(), key=lambda x: -len(x[0])):
             text = text.replace(old, new)
 
         # Try to fix any remaining mojibake (double-encoded UTF-8)
         try:
             # If text looks like it's been double-encoded, try to fix it
-            if any(char in text for char in ['Ã', 'â', 'Ã©', 'Ã¨']):
+            if any(char in text for char in ['Ã', 'â', 'Ã©', 'Ã¨', 'Ã ', 'Ã¢']):
                 try:
                     # Encode as Latin-1 then decode as UTF-8
                     text = text.encode('latin-1').decode('utf-8')
@@ -80,8 +100,8 @@ class ChromaTestCaseStorage:
         # Remove any remaining invalid UTF-8 sequences
         text = text.encode('utf-8', errors='ignore').decode('utf-8', errors='ignore')
 
-        # Clean up multiple spaces
-        text = re.sub(r'\s+', ' ', text)
+        # Clean up multiple spaces but preserve newlines
+        text = re.sub(r'[ \t]+', ' ', text)  # Only clean spaces/tabs, not all whitespace
 
         return text.strip()
 
@@ -117,7 +137,8 @@ class ChromaTestCaseStorage:
 
     def store_complete_story_with_tests(self, story_key: str, story_summary: str,
                                         story_description: str, test_cases_list: List[Dict],
-                                        update_existing: bool = False) -> Dict:
+                                        update_existing: bool = False,
+                                        progress_callback=None, status_callback=None) -> Dict:
         """
         Store complete story with test cases and steps in 3 separate collections
 
@@ -127,6 +148,8 @@ class ChromaTestCaseStorage:
             story_description: Story description
             test_cases_list: List of test case dictionaries with steps
             update_existing: If True, update existing data
+            progress_callback: Optional callback function(progress_percent: float)
+            status_callback: Optional callback function(status_text: str)
 
         Returns:
             Dictionary with storage statistics
@@ -145,7 +168,12 @@ class ChromaTestCaseStorage:
             'test_steps_updated': 0
         }
 
-        # 1. Store Story
+        # 1. Store Story (0-20%)
+        if status_callback:
+            status_callback("📚 Storing Story...")
+        if progress_callback:
+            progress_callback(0.1)
+
         print("📚 Storing Story... ", end='', flush=True)
         story_start = time.time()
         story_result = self.store_story(story_key, story_summary, story_description,
@@ -158,10 +186,18 @@ class ChromaTestCaseStorage:
         elif story_result['action'] == 'updated':
             stats['story_updated'] = 1
 
-        # 2. Store Test Cases
+        if progress_callback:
+            progress_callback(0.2)
+
+        # 2. Store Test Cases (20-60%)
+        if status_callback:
+            status_callback(f"📋 Storing {len(test_cases_list)} Test Cases...")
+        if progress_callback:
+            progress_callback(0.3)
+
         print("📋 Storing Test Cases... ", end='', flush=True)
         tc_start = time.time()
-        for test_case in test_cases_list:
+        for idx, test_case in enumerate(test_cases_list):
             test_key = test_case.get('key', test_case.get('id', ''))
             title = test_case.get('title', '')
             steps = test_case.get('steps', [])
@@ -172,12 +208,28 @@ class ChromaTestCaseStorage:
                 stats['test_cases_added'] += 1
             elif tc_result['action'] == 'updated':
                 stats['test_cases_updated'] += 1
+
+            # Update progress (20% to 60%)
+            if progress_callback and len(test_cases_list) > 0:
+                progress = 0.2 + (0.4 * (idx + 1) / len(test_cases_list))
+                progress_callback(progress)
+
         tc_time = time.time() - tc_start
         print(f"✓ ({tc_time:.2f}s)")
 
-        # 3. Store Test Steps
+        # 3. Store Test Steps (60-100%)
+        if status_callback:
+            total_steps = sum(len(tc.get('steps', [])) for tc in test_cases_list)
+            status_callback(f"📝 Storing {total_steps} Test Steps...")
+        if progress_callback:
+            progress_callback(0.65)
+
         print("📝 Storing Test Steps... ", end='', flush=True)
         steps_start = time.time()
+
+        all_steps_count = 0
+        total_steps_count = sum(len(tc.get('steps', [])) for tc in test_cases_list)
+
         for test_case in test_cases_list:
             test_key = test_case.get('key', test_case.get('id', ''))
             steps = test_case.get('steps', [])
@@ -195,6 +247,13 @@ class ChromaTestCaseStorage:
                     stats['test_steps_added'] += 1
                 elif step_result['action'] == 'updated':
                     stats['test_steps_updated'] += 1
+
+                # Update progress (60% to 100%)
+                all_steps_count += 1
+                if progress_callback and total_steps_count > 0:
+                    progress = 0.6 + (0.4 * all_steps_count / total_steps_count)
+                    progress_callback(progress)
+
         steps_time = time.time() - steps_start
         print(f"✓ ({steps_time:.2f}s)")
 
@@ -528,5 +587,33 @@ class ChromaTestCaseStorage:
             'total_test_steps': test_steps_count if test_steps_count is not None else 0,
             'collection_name': 'Multi-Collection (Stories, Test Cases, Steps)'
         }
+
+    def clear_all_collections(self):
+        """Clear all 3 collections (Stories, Test Cases, Test Steps)"""
+        try:
+            # Delete all collections
+            self.client.delete_collection(name="stories")
+            self.client.delete_collection(name="test_cases")
+            self.client.delete_collection(name="test_steps")
+
+            # Recreate collections
+            self.stories = self.client.get_or_create_collection(
+                name="stories",
+                metadata={"description": "JIRA Stories"}
+            )
+
+            self.test_cases = self.client.get_or_create_collection(
+                name="test_cases",
+                metadata={"description": "Test Cases linked to Stories"}
+            )
+
+            self.test_steps = self.client.get_or_create_collection(
+                name="test_steps",
+                metadata={"description": "Individual Test Steps"}
+            )
+
+            print("✓ All collections cleared (Stories, Test Cases, Test Steps)")
+        except Exception as e:
+            print(f"Error clearing collections: {e}")
 
 
