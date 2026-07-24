@@ -131,11 +131,32 @@ try:
             # Keep only the columns we want
             df_display = df_stories[list(display_columns.keys())].rename(columns=display_columns)
 
+            # Additional cleaning for CSV export (to handle any remaining encoding issues)
+            import re
+            def clean_for_csv(text):
+                if not isinstance(text, str):
+                    return text
+                # Fix common encoding issues
+                replacements = {
+                    'â€¢': '•', 'â€"': '—', 'â€"': '–',
+                    'â€˜': ''', 'â€™': ''', 'â€œ': '"', 'â€': '"',
+                    'Â': '', '\xa0': ' '
+                }
+                for old, new in replacements.items():
+                    text = text.replace(old, new)
+                return text
+
+            # Apply cleaning to text columns for CSV
+            df_csv = df_display.copy()
+            for col in ['Title', 'Description', 'Acceptance Criteria']:
+                if col in df_csv.columns:
+                    df_csv[col] = df_csv[col].apply(clean_for_csv)
+
             # Download CSV button
             col1, col2 = st.columns([5, 1])
             with col2:
-                # Export CSV with UTF-8 encoding
-                csv = df_display.to_csv(index=False, encoding='utf-8-sig')
+                # Export CSV with UTF-8 encoding and cleaned data
+                csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 st.download_button(
                     label="📥 CSV",
                     data=csv,
@@ -174,11 +195,29 @@ try:
             # Create DataFrame for test cases
             df_test_cases = pd.DataFrame(all_test_cases)
 
+            # Additional cleaning for CSV export
+            def clean_for_csv(text):
+                if not isinstance(text, str):
+                    return text
+                replacements = {
+                    'â€¢': '•', 'â€"': '—', 'â€"': '–',
+                    'â€˜': ''', 'â€™': ''', 'â€œ': '"', 'â€': '"',
+                    'Â': '', '\xa0': ' '
+                }
+                for old, new in replacements.items():
+                    text = text.replace(old, new)
+                return text
+
+            # Apply cleaning to summary column
+            df_csv = df_test_cases.copy()
+            if 'summary' in df_csv.columns:
+                df_csv['summary'] = df_csv['summary'].apply(clean_for_csv)
+
             # Download CSV button
             col1, col2 = st.columns([5, 1])
             with col2:
-                # Export CSV with UTF-8 encoding
-                csv = df_test_cases.to_csv(index=False, encoding='utf-8-sig')
+                # Export CSV with UTF-8 encoding and cleaned data
+                csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 st.download_button(
                     label="📥 CSV",
                     data=csv,
@@ -216,11 +255,31 @@ try:
             # Create DataFrame for test steps
             df_test_steps = pd.DataFrame(all_test_steps)
 
+            # Additional cleaning for CSV export
+            def clean_for_csv(text):
+                if not isinstance(text, str):
+                    return text
+                replacements = {
+                    'â€¢': '•', 'â€"': '—', 'â€"': '–',
+                    'â€˜': ''', 'â€™': ''', 'â€œ': '"', 'â€': '"',
+                    'Â': '', '\xa0': ' '
+                }
+                for old, new in replacements.items():
+                    text = text.replace(old, new)
+                return text
+
+            # Apply cleaning to action and expected_result columns
+            df_csv = df_test_steps.copy()
+            if 'action' in df_csv.columns:
+                df_csv['action'] = df_csv['action'].apply(clean_for_csv)
+            if 'expected_result' in df_csv.columns:
+                df_csv['expected_result'] = df_csv['expected_result'].apply(clean_for_csv)
+
             # Download CSV button
             col1, col2 = st.columns([5, 1])
             with col2:
-                # Export CSV with UTF-8 encoding
-                csv = df_test_steps.to_csv(index=False, encoding='utf-8-sig')
+                # Export CSV with UTF-8 encoding and cleaned data
+                csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 st.download_button(
                     label="📥 CSV",
                     data=csv,
