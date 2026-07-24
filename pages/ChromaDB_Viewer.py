@@ -46,41 +46,56 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📊 ChromaDB Test Cases Viewer")
-st.markdown("View test cases stored in ChromaDB in table format")
+st.title("📊 ChromaDB Viewer - 3-Collection Architecture")
+st.markdown("View Stories, Test Cases, and Test Steps stored in ChromaDB")
 
 try:
+    # Import without caching
+    import sys
+    if 'chroma_storage' in sys.modules:
+        del sys.modules['chroma_storage']
+
     from chroma_storage import ChromaTestCaseStorage
 
     storage = ChromaTestCaseStorage()
-    stats = storage.get_statistics()
 
-    # Display statistics
-    col1, col2 = st.columns(2)
+    # Get statistics with error handling
+    try:
+        stats = storage.get_statistics()
+    except Exception as e:
+        st.error(f"Error getting statistics: {e}")
+        stats = {
+            'total_stories': 0,
+            'total_test_cases': 0,
+            'total_test_steps': 0,
+            'collection_name': 'Multi-Collection'
+        }
+
+    # Display statistics for all 3 collections
+    col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.metric("Total Test Cases in ChromaDB", stats['total_test_cases'])
+        st.metric("📚 Total Stories", stats.get('total_stories', 0))
 
     with col2:
-        st.metric("Collection Name", stats['collection_name'])
+        st.metric("📋 Total Test Cases", stats.get('total_test_cases', 0))
+
+    with col3:
+        st.metric("📝 Total Test Steps", stats.get('total_test_steps', 0))
 
     # Add Clear ChromaDB button with modal dialog
-    @st.dialog("⚠️ Delete All Test Cases?")
+    @st.dialog("⚠️ Delete All Data from ChromaDB?")
     def confirm_delete():
-        st.write("Are you sure you want to delete all test cases from ChromaDB?")
+        st.write("Are you sure you want to delete all Stories, Test Cases, and Test Steps from ChromaDB?")
         st.write("**This action cannot be undone!**")
 
         col1, col2 = st.columns(2)
 
         with col1:
             if st.button("✅ Yes, Delete All", type="primary", width='stretch'):
-                all_ids = storage.collection.get()['ids']
-                if all_ids:
-                    storage.collection.delete(ids=all_ids)
-                    st.success(f"✅ Deleted {len(all_ids)} test cases!")
-                    st.rerun()
-                else:
-                    st.info("ChromaDB is already empty")
+                storage.clear_all_collections()
+                st.success(f"✅ Deleted all data from all collections!")
+                st.rerun()
 
         with col2:
             if st.button("❌ Cancel", type="secondary", width='stretch'):
@@ -90,138 +105,147 @@ try:
     if st.button("🗑️ Clear All ChromaDB Data", type="secondary"):
         confirm_delete()
 
-    # Get all test cases
-    if stats['total_test_cases'] > 0:
-        all_cases = storage.collection.get(include=['documents', 'metadatas'])
+    # Create tabs for 3 collections
+    tab1, tab2, tab3 = st.tabs(["📚 Stories", "📋 Test Cases", "📝 Test Steps"])
 
-        # Parse documents to extract step-by-step data
-        all_table_rows = []
-
-        for rec_id, case_id in enumerate(all_cases['ids'], start=1):
-            metadata = all_cases['metadatas'][rec_id - 1]
-            document = all_cases['documents'][rec_id - 1]
-
-            tc_id = metadata.get('test_case_id', 'N/A')
-            title = metadata.get('title', 'N/A')
-            story_key = metadata.get('story_key', '')  # Get story key from metadata
-
-            # Parse the document to extract steps - exact format from ChromaDB
-            # Format: Step #: X\nAction: YYY\nExpected Result: ZZZ\n\n
-            lines = document.split('\n')
-
-            current_step = None
-            current_action = None
-            current_expected = None
-            is_first_step = True
-
-            for line in lines:
-                if line.startswith('Step #:'):
-                    # Save previous step if exists
-                    if current_step is not None:
-                        all_table_rows.append({
-                            'RecID': rec_id if is_first_step else '',
-                            'Story ID': story_key if is_first_step else '',
-                            'Test Case ID': tc_id if is_first_step else '',
-                            'Title': title if is_first_step else '',
-                            'Step #': current_step,
-                            'Action': current_action if current_action else '',
-                            'Expected Result': current_expected if current_expected else ''
-                        })
-                        is_first_step = False
-
-                    # Start new step
-                    current_step = line.replace('Step #:', '').strip()
-                    current_action = ''
-                    current_expected = ''
-
-                elif line.startswith('Action:'):
-                    current_action = line.replace('Action:', '').strip()
-
-                elif line.startswith('Expected Result:'):
-                    current_expected = line.replace('Expected Result:', '').strip()
-
-            # Add last step
-            if current_step is not None:
-                all_table_rows.append({
-                    'RecID': rec_id if is_first_step else '',
-                    'Story ID': story_key if is_first_step else '',
-                    'Test Case ID': tc_id if is_first_step else '',
-                    'Title': title if is_first_step else '',
-                    'Step #': current_step,
-                    'Action': current_action if current_action else '',
-                    'Expected Result': current_expected if current_expected else ''
-                })
-
-        # Create DataFrame
-        df_full = pd.DataFrame(all_table_rows)
-
+    # ==================== TAB 1: STORIES ====================
+    with tab1:
         st.markdown("---")
-        st.subheader("📋 All Test Cases - SQL Table Format")
+        st.subheader("📚 All Stories")
 
-        # Download CSV button at top-right
-        col1, col2 = st.columns([5, 1])
+        all_stories = storage.get_all_stories()
 
-        with col2:
-            csv = df_full.to_csv(index=False)
-            st.download_button(
-                label="📥 CSV",
-                data=csv,
-                file_name="chromadb_test_cases.csv",
-                mime="text/csv",
-                width='stretch'
-            )
+        if len(all_stories) > 0:
+            # Create DataFrame for stories
+            df_stories = pd.DataFrame(all_stories)
 
-        # Display all records
-        df_display = df_full
-        st.caption(f"Showing all {len(df_full)} records")
-
-        # Replace empty strings with actual empty (not "None")
-        df_display = df_display.fillna('')
-
-        # Display table
-        st.dataframe(
-            df_display,
-            width='stretch',
-            height=600,
-            hide_index=True,
-            column_config={
-                "RecID": st.column_config.TextColumn(
-                    "RecID",
-                    help="Record ID",
-                    width="small"
-                ),
-                "Story ID": st.column_config.TextColumn(
-                    "Story ID",
-                    help="JIRA Story Key",
-                    width="small"
-                ),
-                "Test Case ID": st.column_config.TextColumn(
-                    "Test Case ID",
-                    width="medium"
-                ),
-                "Title": st.column_config.TextColumn(
-                    "Title",
-                    width="large"
-                ),
-                "Step #": st.column_config.TextColumn(
-                    "Step #",
-                    width="small"
-                ),
-                "Action": st.column_config.TextColumn(
-                    "Action",
-                    width="large"
-                ),
-                "Expected Result": st.column_config.TextColumn(
-                    "Expected Result",
-                    width="large"
-                )
+            # Select and rename columns for display
+            display_columns = {
+                'story_key': 'Story Key',
+                'title': 'Title',
+                'description': 'Description',
+                'acceptance_criteria': 'Acceptance Criteria',
+                'test_case_count': 'Test Cases'
             }
-        )
 
+            # Keep only the columns we want
+            df_display = df_stories[list(display_columns.keys())].rename(columns=display_columns)
 
+            # Download CSV button
+            col1, col2 = st.columns([5, 1])
+            with col2:
+                # Export CSV with UTF-8 encoding
+                csv = df_display.to_csv(index=False, encoding='utf-8-sig')
+                st.download_button(
+                    label="📥 CSV",
+                    data=csv,
+                    file_name="chromadb_stories.csv",
+                    mime="text/csv",
+                    width='stretch'
+                )
 
-    else:
-        st.info("No test cases stored in ChromaDB yet. Go to 'Xray Test Cases' tab to fetch and store test cases.")
+            st.caption(f"Showing all {len(all_stories)} stories")
+
+            # Display stories table
+            st.dataframe(
+                df_display,
+                width='stretch',
+                height=600,
+                hide_index=True,
+                column_config={
+                    "Story Key": st.column_config.TextColumn("Story Key", width="small"),
+                    "Title": st.column_config.TextColumn("Title", width="medium"),
+                    "Description": st.column_config.TextColumn("Description", width="large"),
+                    "Acceptance Criteria": st.column_config.TextColumn("Acceptance Criteria", width="large"),
+                    "Test Cases": st.column_config.TextColumn("Test Cases", width="small")
+                }
+            )
+        else:
+            st.info("No stories stored in ChromaDB yet.")
+
+    # ==================== TAB 2: TEST CASES ====================
+    with tab2:
+        st.markdown("---")
+        st.subheader("📋 All Test Cases")
+
+        all_test_cases = storage.get_all_test_cases_new()
+
+        if len(all_test_cases) > 0:
+            # Create DataFrame for test cases
+            df_test_cases = pd.DataFrame(all_test_cases)
+
+            # Download CSV button
+            col1, col2 = st.columns([5, 1])
+            with col2:
+                # Export CSV with UTF-8 encoding
+                csv = df_test_cases.to_csv(index=False, encoding='utf-8-sig')
+                st.download_button(
+                    label="📥 CSV",
+                    data=csv,
+                    file_name="chromadb_test_cases.csv",
+                    mime="text/csv",
+                    width='stretch'
+                )
+
+            st.caption(f"Showing all {len(all_test_cases)} test cases")
+
+            # Display test cases table
+            st.dataframe(
+                df_test_cases,
+                width='stretch',
+                height=600,
+                hide_index=True,
+                column_config={
+                    "test_key": st.column_config.TextColumn("Test Key", width="medium"),
+                    "story_key": st.column_config.TextColumn("Story Key", width="small"),
+                    "summary": st.column_config.TextColumn("Summary", width="large"),
+                    "step_count": st.column_config.TextColumn("Steps", width="small")
+                }
+            )
+        else:
+            st.info("No test cases stored in ChromaDB yet.")
+
+    # ==================== TAB 3: TEST STEPS ====================
+    with tab3:
+        st.markdown("---")
+        st.subheader("📝 All Test Steps")
+
+        all_test_steps = storage.get_all_test_steps_new()
+
+        if len(all_test_steps) > 0:
+            # Create DataFrame for test steps
+            df_test_steps = pd.DataFrame(all_test_steps)
+
+            # Download CSV button
+            col1, col2 = st.columns([5, 1])
+            with col2:
+                # Export CSV with UTF-8 encoding
+                csv = df_test_steps.to_csv(index=False, encoding='utf-8-sig')
+                st.download_button(
+                    label="📥 CSV",
+                    data=csv,
+                    file_name="chromadb_test_steps.csv",
+                    mime="text/csv",
+                    width='stretch'
+                )
+
+            st.caption(f"Showing all {len(all_test_steps)} test steps")
+
+            # Display test steps table
+            st.dataframe(
+                df_test_steps,
+                width='stretch',
+                height=600,
+                hide_index=True,
+                column_config={
+                    "test_case_key": st.column_config.TextColumn("Test Key", width="medium"),
+                    "step_number": st.column_config.NumberColumn("Step #", width="small"),
+                    "action": st.column_config.TextColumn("Action", width="large"),
+                    "expected_result": st.column_config.TextColumn("Expected Result", width="large")
+                }
+            )
+        else:
+            st.info("No test steps stored in ChromaDB yet.")
 
 except Exception as e:
     st.error(f"Error accessing ChromaDB: {str(e)}")

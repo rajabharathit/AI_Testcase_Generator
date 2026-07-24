@@ -941,11 +941,62 @@ def display_xray_test_cases_section():
 
                                 st.success(f"✅ Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
 
-                                # Store in session state (including story ID)
+                                # Store in session state (including story details)
                                 st.session_state.xray_test_cases = test_cases
                                 st.session_state.xray_test_exec_id = test_execution_id
                                 st.session_state.xray_story_id = story_id
                                 st.session_state.xray_story_summary = fields.get('summary', '')
+
+                                # Extract description (can be ADF or plain text)
+                                description = fields.get('description', '')
+                                if isinstance(description, dict):
+                                    # ADF format - parse it
+                                    description = parse_adf_to_text(description)
+
+                                # Extract acceptance criteria (custom field)
+                                # Use the same logic as Story Details page - find ADF fields with bullet lists
+                                acceptance_criteria = ''
+                                skip_fields = ["attachment", "customfield_10223", "description"]
+                                potential_ac_fields = []
+
+                                for key in fields.keys():
+                                    # Skip known non-AC fields
+                                    if key.lower() in [f.lower() for f in skip_fields]:
+                                        continue
+
+                                    field_value = fields[key]
+
+                                    # Look for ADF format fields (type: "doc")
+                                    if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                                        try:
+                                            # Check if the ADF contains bulletList nodes
+                                            content = field_value.get('content', [])
+                                            has_bullet_list = False
+
+                                            for node in content:
+                                                if node.get('type') == 'bulletList':
+                                                    has_bullet_list = True
+                                                    break
+
+                                            if has_bullet_list:
+                                                # Parse to get text
+                                                parsed = parse_adf_to_text(field_value)
+                                                if parsed and len(parsed.strip()) > 20:
+                                                    potential_ac_fields.append({
+                                                        'field_name': key,
+                                                        'parsed': parsed,
+                                                        'length': len(parsed)
+                                                    })
+                                        except:
+                                            continue
+
+                                # Use the longest ADF field with bullet lists as AC
+                                if potential_ac_fields:
+                                    potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
+                                    acceptance_criteria = potential_ac_fields[0]['parsed']
+
+                                st.session_state.xray_story_description = description
+                                st.session_state.xray_story_acceptance_criteria = acceptance_criteria
                             else:
                                 st.warning(f"No test cases found in Test Execution {test_execution_id}")
 
@@ -1062,61 +1113,65 @@ def display_xray_test_cases_section():
                     from chroma_storage import ChromaTestCaseStorage
                     chroma_storage = ChromaTestCaseStorage()
 
-                    with st.spinner("Checking for duplicates..."):
-                        # Check for duplicates first
-                        check_result = chroma_storage.check_duplicates(test_cases, test_exec_id)
-                        new_cases = check_result['new_cases']
-                        modified_cases = check_result['modified_cases']
-                        duplicates = check_result['duplicates']
+                    # Store using new 3-collection architecture (always update existing)
+                    with st.spinner("Storing in ChromaDB (3-Collection Architecture)..."):
+                        # Get story information from session state
+                        story_id_from_session = st.session_state.get('xray_story_id', story_id)
+                        story_title = st.session_state.get('xray_story_summary', 'No title')
+                        story_description = st.session_state.get('xray_story_description', '')
+                        story_acceptance_criteria = st.session_state.get('xray_story_acceptance_criteria', '')
 
-                    # Store check result in session state to persist
-                    st.session_state.xray_chroma_check_result = f"✓ New test cases: {len(new_cases)} | Modified: {len(modified_cases)} | Duplicates (no changes): {len(duplicates)}"
+                        # Get test execution IDs from session state
+                        test_exec_id = st.session_state.get('xray_test_exec_id', '')
 
-                    # Ask user what to do if there are modified cases
-                    if modified_cases and not st.session_state.get('xray_update_confirmed'):
-                        st.warning(f"⚠️ {len(modified_cases)} test case(s) already exist with different steps!")
+                        # Combine description and acceptance criteria
+                        full_description = f"Description:\n{story_description}\n\nAcceptance Criteria:\n{story_acceptance_criteria}"
 
-                        col_a, col_b = st.columns(2)
+                        # Clean console output
+                        print(f"\nStory Key: {story_id_from_session}")
+                        print(f"Story Title: {story_title}")
+                        print(f"Sub Execution: {test_exec_id}")
+                        print(f"Test Case Count: {len(test_cases)}\n")
 
-                        with col_a:
-                            if st.button("🔄 Update Existing", type="primary", width='stretch', key="xray_update_btn"):
-                                st.session_state.xray_update_confirmed = True
-                                st.session_state.xray_update_mode = True
-                                st.rerun()
+                        # Store in 3 collections (update existing by default)
+                        result = chroma_storage.store_complete_story_with_tests(
+                            story_key=story_id_from_session,
+                            story_summary=story_title,
+                            story_description=full_description,
+                            test_cases_list=test_cases,
+                            update_existing=True  # Always update if exists
+                        )
 
-                        with col_b:
-                            if st.button("⏭️ Skip Modified", type="secondary", width='stretch', key="xray_skip_btn"):
-                                st.session_state.xray_update_confirmed = True
-                                st.session_state.xray_update_mode = False
-                                st.rerun()
+                    # Create detailed result message with breakdown
+                    story_skipped = 1 - result['story_added'] - result['story_updated']
+                    tc_skipped = len(test_cases) - result['test_cases_added'] - result['test_cases_updated']
 
-                    else:
-                        # Store based on user choice or if no modified cases
-                        with st.spinner("Storing in ChromaDB..."):
-                            update_mode = st.session_state.get('xray_update_mode', False)
-                            result = chroma_storage.store_test_cases(test_cases, test_exec_id, update_existing=update_mode, story_id=story_id)
+                    # Count total test steps
+                    total_steps = sum(len(tc.get('steps', [])) for tc in test_cases)
+                    steps_skipped = total_steps - result['test_steps_added'] - result['test_steps_updated']
 
-                        # Reset session state
-                        st.session_state.xray_update_confirmed = False
-                        st.session_state.xray_update_mode = False
+                    # Build detailed message
+                    message = "📊 **ChromaDB Storage Results:**\n\n"
+                    message += f"**Stories:** {result['story_added']} added, {result['story_updated']} updated, {story_skipped} skipped\n\n"
+                    message += f"**Test Cases:** {result['test_cases_added']} added, {result['test_cases_updated']} updated, {tc_skipped} skipped\n\n"
+                    message += f"**Test Steps:** {result['test_steps_added']} added, {result['test_steps_updated']} updated, {steps_skipped} skipped"
 
-                        # Update result message based on what was actually stored
-                        total_stored = result['added'] + result['updated']
-                        if total_stored > 0:
-                            st.session_state.xray_chroma_check_result = f"✅ Successfully stored! Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
-                            st.balloons()
-                        else:
-                            st.session_state.xray_chroma_check_result = f"ℹ️ Not stored - All test cases already exist. Added: {result['added']} | Updated: {result['updated']} | Skipped: {result['skipped']}"
+                    st.session_state.xray_chroma_check_result = message
 
-                        # Force rerun to refresh ChromaDB count
-                        st.rerun()
+                    # Show balloons only if something was added
+                    total_added = result['story_added'] + result['test_cases_added'] + result['test_steps_added']
+                    if total_added > 0:
+                        st.balloons()
 
                 except Exception as e:
                     st.error(f"❌ Error: {str(e)}")
+                    import traceback
+                    with st.expander("Error Details"):
+                        st.code(traceback.format_exc())
 
     # Display persistent check result message OUTSIDE columns (below buttons, above table)
     if st.session_state.get('xray_chroma_check_result'):
-        st.success(st.session_state.xray_chroma_check_result)
+        st.markdown(st.session_state.xray_chroma_check_result)
 
 
 def display_label_search_section(jira_service: JiraService):
