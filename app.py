@@ -521,14 +521,14 @@ def display_issue_details_section(jira_service: JiraService):
 
             # Look for ADF format fields (type: "doc")
             if isinstance(field_value, dict) and field_value.get('type') == 'doc':
-                # Try to parse and check if it has bullet list content
+                # Try to parse and check if it has bullet list or task list content
                 try:
-                    # Check if the ADF contains bulletList nodes
+                    # Check if the ADF contains bulletList or taskList nodes
                     content = field_value.get('content', [])
                     has_bullet_list = False
 
                     for node in content:
-                        if node.get('type') == 'bulletList':
+                        if node.get('type') in ['bulletList', 'taskList']:
                             has_bullet_list = True
                             break
 
@@ -833,12 +833,12 @@ def display_xray_test_cases_section():
                                     # Look for ADF format fields (type: "doc")
                                     if isinstance(field_value, dict) and field_value.get('type') == 'doc':
                                         try:
-                                            # Check if the ADF contains bulletList nodes
+                                            # Check if the ADF contains bulletList or taskList nodes
                                             content = field_value.get('content', [])
                                             has_bullet_list = False
 
                                             for node in content:
-                                                if node.get('type') == 'bulletList':
+                                                if node.get('type') in ['bulletList', 'taskList']:
                                                     has_bullet_list = True
                                                     break
 
@@ -1117,23 +1117,20 @@ def display_xray_test_cases_section():
         if st.session_state.get('storage_result') and not st.session_state.get('show_storage_modal', False):
             result = st.session_state.storage_result
             test_cases_count = st.session_state.get('test_cases_count', 0)
-            total_steps = st.session_state.get('total_steps_count', 0)
-
             # Create detailed result message with breakdown
             story_skipped = 1 - result['story_added'] - result['story_updated']
             tc_skipped = test_cases_count - result['test_cases_added'] - result['test_cases_updated']
-            steps_skipped = total_steps - result['test_steps_added'] - result['test_steps_updated']
 
             # Build detailed message
             message = "📊 **ChromaDB Storage Results:**\n\n"
             message += f"**Stories:** {result['story_added']} added, {result['story_updated']} updated, {story_skipped} skipped\n\n"
             message += f"**Test Cases:** {result['test_cases_added']} added, {result['test_cases_updated']} updated, {tc_skipped} skipped\n\n"
-            message += f"**Test Steps:** {result['test_steps_added']} added, {result['test_steps_updated']} updated, {steps_skipped} skipped"
+            message += f"**Test Steps:** {result.get('total_steps', 0)} total (stored as JSON in test cases)"
 
             st.session_state.xray_chroma_check_result = message
 
             # Show balloons only if something was added
-            total_added = result['story_added'] + result['test_cases_added'] + result['test_steps_added']
+            total_added = result['story_added'] + result['test_cases_added']
             if total_added > 0:
                 st.balloons()
 
@@ -1529,16 +1526,17 @@ def main():
 
         ### Resources
         - [Jira REST API Documentation](https://developer.atlassian.com/cloud/jira/platform/rest/v3/)
-        - [JQL Guide](https://www.atlassian.com/software/jira/guides/jql)
+        - [JQL Guide](https://www.atlassian.com/software/jql)
         - [Generate API Token](https://id.atlassian.com/manage-profile/security/api-tokens)
         """)
         return
 
     # Create tabs for different sections
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "Sprint Stories",
         "Story Details",
         "Xray Test Cases",
+        "🤖 AI Test Generator",
         "Search by Label",
         "Advanced Search"
     ])
@@ -1553,14 +1551,419 @@ def main():
         display_xray_test_cases_section()
 
     with tab4:
-        display_label_search_section(st.session_state.jira_service)
+        display_ai_test_generator_section()
 
     with tab5:
+        display_label_search_section(st.session_state.jira_service)
+
+    with tab6:
         display_search_section(st.session_state.jira_service)
 
     # Footer
     st.markdown("---")
     st.caption("Jira Test Case Generator | Powered by Streamlit")
+
+
+def display_ai_test_generator_section():
+    """Display AI Test Case Generator section"""
+    st.header("🤖 AI Test Case Generator")
+
+    st.markdown("""
+    Generate comprehensive test cases automatically using AI.
+
+    **How it works:**
+    1. Enter a Story ID and fetch from Jira
+    2. Review the story details
+    3. Choose to generate based on similar stories OR generate from scratch
+    4. Review and approve generated test cases
+    5. Approved tests are stored in ChromaDB
+    """)
+
+    st.markdown("---")
+
+    # Step 1: Fetch Story
+    st.subheader("📖 Step 1: Fetch Story from Jira")
+
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        story_id = st.text_input(
+            "Story ID",
+            placeholder="e.g., AGRDIG-3500",
+            help="Enter the Jira story ID",
+            key="ai_story_id_input"
+        )
+
+    with col2:
+        st.write("")  # Spacing
+        st.write("")  # Spacing
+        fetch_button = st.button("🔍 Fetch Story", type="primary", use_container_width=True)
+
+    # Fetch story when button clicked
+    if fetch_button and story_id:
+        try:
+            from jira_service import JiraService
+            jira_service = st.session_state.jira_service
+
+            with st.spinner(f"Fetching story {story_id}..."):
+                story_data = jira_service.get_issue(story_id.strip().upper())
+
+            if story_data:
+                fields = story_data.get('fields', {})
+                rendered_fields = story_data.get('renderedFields', {})
+
+                # Extract story details
+                story_info = {
+                    'story_key': story_id.strip().upper(),
+                    'title': fields.get('summary', ''),
+                    'description': '',
+                    'acceptance_criteria': '',
+                    'status': fields.get('status', {}).get('name', ''),
+                    'priority': fields.get('priority', {}).get('name', ''),
+                    'assignee': fields.get('assignee', {}).get('displayName', 'Unassigned') if fields.get('assignee') else 'Unassigned',
+                    'issue_type': fields.get('issuetype', {}).get('name', '')
+                }
+
+                # Extract description
+                description = fields.get('description', '')
+                if isinstance(description, dict):
+                    description = parse_adf_to_text(description)
+                story_info['description'] = description
+
+                # Extract acceptance criteria (use rendered HTML if available)
+                skip_fields = ["attachment", "customfield_10223", "description"]
+                potential_ac_fields = []
+                acceptance_criteria_html = None
+                ac_field_name = None
+
+                for key in fields.keys():
+                    if key.lower() in [f.lower() for f in skip_fields]:
+                        continue
+
+                    field_value = fields[key]
+
+                    if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                        try:
+                            content = field_value.get('content', [])
+                            # Look for bullet lists OR task lists (checkboxes)
+                            has_list = any(node.get('type') in ['bulletList', 'taskList'] for node in content)
+
+                            if has_list:
+                                parsed = parse_adf_to_text(field_value)
+                                if parsed and len(parsed.strip()) > 20:
+                                    potential_ac_fields.append({
+                                        'field_name': key,
+                                        'parsed': parsed,
+                                        'length': len(parsed)
+                                    })
+                        except:
+                            continue
+
+                if potential_ac_fields:
+                    potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
+                    ac_field_name = potential_ac_fields[0]['field_name']
+
+                    # Try to get rendered HTML version first (displays exactly like Jira)
+                    if ac_field_name in rendered_fields:
+                        import re
+                        rendered_ac = rendered_fields[ac_field_name]
+                        if isinstance(rendered_ac, str):
+                            clean_text = re.sub('<[^<]+?>', '', rendered_ac)
+                            if clean_text.strip():
+                                acceptance_criteria_html = rendered_ac
+
+                    # If no rendered version, use parsed text
+                    if not acceptance_criteria_html:
+                        story_info['acceptance_criteria'] = potential_ac_fields[0]['parsed']
+                    else:
+                        story_info['acceptance_criteria'] = potential_ac_fields[0]['parsed']  # For AI processing
+                        story_info['acceptance_criteria_html'] = acceptance_criteria_html  # For display
+
+                # Store in session state
+                st.session_state.ai_fetched_story = story_info
+                st.success(f"✅ Successfully fetched story: {story_info['title']}")
+                st.rerun()
+
+            else:
+                st.error(f"❌ Story {story_id} not found in Jira")
+
+        except Exception as e:
+            st.error(f"❌ Error fetching story: {str(e)}")
+            st.exception(e)
+
+    # Step 2: Display Story Details and Confirmation
+    if 'ai_fetched_story' in st.session_state:
+        st.markdown("---")
+        st.subheader("📋 Step 2: Review Story Details")
+
+        story = st.session_state.ai_fetched_story
+
+        # Display story information in a nice format
+        col1, col2, col3 = st.columns(3)
+
+        with col1:
+            st.markdown(f"**Story ID:** {story['story_key']}")
+            st.markdown(f"**Status:** {story['status']}")
+
+        with col2:
+            st.markdown(f"**Priority:** {story['priority']}")
+            st.markdown(f"**Type:** {story['issue_type']}")
+
+        with col3:
+            st.markdown(f"**Assignee:** {story['assignee']}")
+
+        st.markdown(f"**Title:** {story['title']}")
+
+        with st.expander("📄 Description", expanded=True):
+            st.write(story['description'] if story['description'] else "_No description available_")
+
+        with st.expander("✅ Acceptance Criteria", expanded=True):
+            # Use HTML version if available (displays exactly like Jira)
+            if story.get('acceptance_criteria_html'):
+                st.markdown(story['acceptance_criteria_html'], unsafe_allow_html=True)
+            elif story.get('acceptance_criteria'):
+                st.write(story['acceptance_criteria'])
+            else:
+                st.write("_No acceptance criteria available_")
+
+        st.markdown("---")
+        st.subheader("🎯 Step 3: Choose Generation Method")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+            st.markdown("### 🔍 Based on Similar Stories")
+            st.markdown("""
+            - AI will find similar stories in ChromaDB
+            - Generate tests based on existing patterns
+            - **Best for:** Stories similar to existing ones
+            - **Quality:** High (learns from examples)
+            """)
+
+            num_similar = st.number_input(
+                "Number of Similar Stories",
+                min_value=1,
+                max_value=10,
+                value=5,
+                key="num_similar"
+            )
+
+            num_tests_similar = st.number_input(
+                "Test Cases to Generate",
+                min_value=1,
+                max_value=20,
+                value=5,
+                key="num_tests_similar"
+            )
+
+            generate_with_similar = st.button(
+                "🚀 Generate with Similar Stories",
+                type="primary",
+                use_container_width=True,
+                key="gen_with_similar"
+            )
+
+        with col2:
+            st.markdown("### ✨ Generate from Scratch")
+            st.markdown("""
+            - AI generates without referencing similar stories
+            - Creates tests based solely on story details
+            - **Best for:** Unique/new features
+            - **Quality:** Good (AI reasoning only)
+            """)
+
+            num_tests_scratch = st.number_input(
+                "Test Cases to Generate",
+                min_value=1,
+                max_value=20,
+                value=5,
+                key="num_tests_scratch"
+            )
+
+            st.write("")  # Spacing
+            st.write("")  # Spacing
+
+            generate_from_scratch = st.button(
+                "✨ Generate from Scratch",
+                use_container_width=True,
+                key="gen_from_scratch"
+            )
+
+        # Generate with similar stories
+        if generate_with_similar:
+            try:
+                from ai_workflow import AITestGenerationWorkflow
+
+                workflow = AITestGenerationWorkflow()
+
+                with st.spinner("🔄 Generating test cases based on similar stories..."):
+                    result = workflow.generate_tests_for_story(
+                        story_id=story['story_key'],
+                        num_similar_stories=num_similar,
+                        num_test_cases=num_tests_similar
+                    )
+
+                if result['success']:
+                    st.session_state.ai_generated_tests = result['generated_tests']
+                    st.session_state.ai_story = result['story']
+                    st.session_state.ai_similar_stories = result['similar_stories']
+                    st.session_state.ai_generation_method = 'similar'
+
+                    st.success(f"✅ Generated {len(result['generated_tests'])} test cases using similar stories!")
+                    st.rerun()
+                else:
+                    st.error(f"❌ Generation failed: {result.get('error')}")
+
+            except Exception as e:
+                st.error(f"❌ Error: {str(e)}")
+                st.exception(e)
+
+        # Generate from scratch
+        if generate_from_scratch:
+            try:
+                from ai_test_generator import AITestGenerator
+                from chroma_storage import ChromaTestCaseStorage
+
+                ai_generator = AITestGenerator()
+                chroma_storage = ChromaTestCaseStorage()
+
+                with st.spinner("✨ Generating test cases from scratch..."):
+                    # Store story first
+                    chroma_storage.store_story(
+                        story_key=story['story_key'],
+                        summary=story['title'],
+                        description=f"Description:\n{story['description']}\n\nAcceptance Criteria:\n{story['acceptance_criteria']}",
+                        test_case_count=0,
+                        update_existing=True
+                    )
+
+                    # Generate without similar stories
+                    ai_result = ai_generator.generate_test_cases(
+                        new_story=story,
+                        similar_stories=[],  # Empty - no similar stories
+                        similar_test_cases=[],  # Empty - no examples
+                        num_test_cases=num_tests_scratch
+                    )
+
+                if ai_result['success']:
+                    # Format generated test cases
+                    generated_tests = []
+                    for idx, test_case in enumerate(ai_result['test_cases'], 1):
+                        generated_tests.append({
+                            'key': f"{story['story_key']}_AI_TC{idx:03d}",
+                            'title': test_case.get('title', f'Test Case {idx}'),
+                            'steps': test_case.get('steps', []),
+                            'generated_by': 'AI',
+                            'approved': False
+                        })
+
+                    st.session_state.ai_generated_tests = generated_tests
+                    st.session_state.ai_story = story
+                    st.session_state.ai_similar_stories = []
+                    st.session_state.ai_generation_method = 'scratch'
+
+                    st.success(f"✅ Generated {len(generated_tests)} test cases from scratch!")
+                    st.rerun()
+                else:
+                    st.error(f"❌ Generation failed: {ai_result.get('error')}")
+
+            except Exception as e:
+                st.error(f"❌ Error: {str(e)}")
+                st.exception(e)
+
+    # Step 4: Display Generated Tests
+    if 'ai_generated_tests' in st.session_state and st.session_state.ai_generated_tests:
+        st.markdown("---")
+        st.subheader("📋 Step 4: Review and Approve Generated Tests")
+
+        # Show generation method info
+        method = st.session_state.get('ai_generation_method', 'unknown')
+        if method == 'similar':
+            st.info(f"🔍 Generated using {len(st.session_state.get('ai_similar_stories', []))} similar stories as reference")
+
+            # Display similar stories
+            if st.session_state.get('ai_similar_stories'):
+                with st.expander(f"📚 Similar Stories Used", expanded=False):
+                    for idx, sim_story in enumerate(st.session_state.ai_similar_stories, 1):
+                        similarity = sim_story.get('similarity_score', 0) * 100
+                        st.markdown(f"{idx}. **{sim_story.get('story_key')}**: {sim_story.get('title', 'N/A')} (Similarity: {similarity:.1f}%)")
+        else:
+            st.info("✨ Generated from scratch based on story details only")
+        st.markdown("### 📋 Generated Test Cases")
+
+        # Allow user to select/deselect test cases
+        approved_tests = []
+
+        for idx, test_case in enumerate(st.session_state.ai_generated_tests):
+            with st.expander(f"✨ {test_case['title']}", expanded=(idx == 0)):
+                col1, col2 = st.columns([3, 1])
+
+                with col1:
+                    # Display steps
+                    st.markdown("**Test Steps:**")
+
+                    steps_df = pd.DataFrame(test_case['steps'])
+                    if not steps_df.empty:
+                        st.dataframe(
+                            steps_df,
+                            use_container_width=True,
+                            hide_index=True
+                        )
+
+                with col2:
+                    # Approval checkbox
+                    is_approved = st.checkbox(
+                        "Approve",
+                        value=True,
+                        key=f"approve_{idx}",
+                        help="Select to include this test case"
+                    )
+
+                    # Edit button
+                    if st.button("✏️ Edit", key=f"edit_{idx}"):
+                        st.info("Edit functionality coming soon!")
+
+                if is_approved:
+                    approved_tests.append(test_case)
+
+        # Store approved tests button
+        st.markdown("---")
+
+        col1, col2, col3 = st.columns([2, 1, 1])
+
+        with col1:
+            st.info(f"📊 {len(approved_tests)} of {len(st.session_state.ai_generated_tests)} test cases approved")
+
+        with col2:
+            if st.button("🔄 Regenerate All"):
+                del st.session_state.ai_generated_tests
+                st.rerun()
+
+        with col3:
+            if st.button("💾 Store Approved Tests", type="primary", disabled=(len(approved_tests) == 0)):
+                try:
+                    from ai_workflow import AITestGenerationWorkflow
+                    workflow = AITestGenerationWorkflow()
+
+                    with st.spinner("Storing test cases..."):
+                        result = workflow.store_approved_tests(
+                            story_key=st.session_state.ai_story['story_key'],
+                            approved_tests=approved_tests
+                        )
+
+                    st.success(f"✅ Successfully stored {result.get('test_cases_added', 0)} test cases in ChromaDB!")
+                    st.balloons()
+
+                    # Clear session state
+                    del st.session_state.ai_generated_tests
+                    del st.session_state.ai_story
+                    del st.session_state.ai_similar_stories
+
+                    time.sleep(2)
+                    st.rerun()
+
+                except Exception as e:
+                    st.error(f"❌ Error storing tests: {str(e)}")
 
 
 if __name__ == "__main__":

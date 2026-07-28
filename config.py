@@ -17,6 +17,7 @@ class Config:
     JIRA_API_TOKEN = os.getenv('JIRA_API_TOKEN', '')
 
     # Xray Cloud API Configuration
+    XRAY_API_URL = os.getenv('XRAY_API_URL', 'https://xray.cloud.getxray.app/api/v2')
     XRAY_CLIENT_ID = os.getenv('XRAY_CLIENT_ID', '')
     XRAY_CLIENT_SECRET = os.getenv('XRAY_CLIENT_SECRET', '')
 
