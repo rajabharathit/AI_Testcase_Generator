@@ -147,7 +147,8 @@ try:
                 'title': 'Title',
                 'description': 'Description',
                 'acceptance_criteria': 'Acceptance Criteria',
-                'test_case_count': 'Test Cases'
+                'test_case_count': 'Test Cases',
+                'has_test_cases': 'Has Test Cases?'
             }
 
             # Keep only the columns we want
@@ -201,7 +202,8 @@ try:
                     "Title": st.column_config.TextColumn("Title", width="medium"),
                     "Description": st.column_config.TextColumn("Description", width="large"),
                     "Acceptance Criteria": st.column_config.TextColumn("Acceptance Criteria", width="large"),
-                    "Test Cases": st.column_config.TextColumn("Test Cases", width="small")
+                    "Test Cases": st.column_config.TextColumn("Test Cases", width="small"),
+                    "Has Test Cases?": st.column_config.TextColumn("Has Test Cases?", width="small")
                 }
             )
         else:
@@ -224,6 +226,57 @@ try:
             # Create DataFrame for test cases
             df_test_cases = pd.DataFrame(all_test_cases)
 
+            # Select only columns we want to display
+            display_cols = []
+
+            # Check if test_key or test_case_key has any non-empty values
+            has_test_key = ('test_key' in df_test_cases.columns and df_test_cases['test_key'].notna().any() and (df_test_cases['test_key'] != '').any()) or \
+                          ('test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any() and (df_test_cases['test_case_key'] != '').any())
+
+            if has_test_key:
+                # Prefer test_case_key over test_key
+                if 'test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any():
+                    display_cols.append('test_case_key')
+                else:
+                    display_cols.append('test_key')
+            else:
+                # Use id as the primary identifier
+                display_cols.append('id')
+
+            # Add other columns if they have data
+            if 'story_key' in df_test_cases.columns:
+                display_cols.append('story_key')
+
+            # Add title column (new!)
+            if 'title' in df_test_cases.columns:
+                display_cols.append('title')
+
+            if 'summary' in df_test_cases.columns:
+                display_cols.append('summary')
+
+            # Add steps_string to show actual test steps
+            if 'steps_string' in df_test_cases.columns:
+                display_cols.append('steps_string')
+
+            if 'step_count' in df_test_cases.columns:
+                display_cols.append('step_count')
+
+            # Filter DataFrame to only show non-empty columns
+            df_display = df_test_cases[display_cols].copy()
+
+            # Rename columns for better display
+            column_renames = {
+                'id': 'Test ID',
+                'test_key': 'Test Key',
+                'test_case_key': 'Test Key',
+                'story_key': 'Story Key',
+                'title': 'Title',
+                'summary': 'Summary',
+                'steps_string': 'Test Steps',
+                'step_count': 'Step Count'
+            }
+            df_display = df_display.rename(columns={k: v for k, v in column_renames.items() if k in df_display.columns})
+
             # Additional cleaning for CSV export
             def clean_for_csv(text):
                 if not isinstance(text, str):
@@ -237,10 +290,14 @@ try:
                     text = text.replace(old, new)
                 return text
 
-            # Apply cleaning to summary column
-            df_csv = df_test_cases.copy()
-            if 'summary' in df_csv.columns:
-                df_csv['summary'] = df_csv['summary'].apply(clean_for_csv)
+            # Apply cleaning to text columns
+            df_csv = df_display.copy()
+            if 'Title' in df_csv.columns:
+                df_csv['Title'] = df_csv['Title'].apply(clean_for_csv)
+            if 'Summary' in df_csv.columns:
+                df_csv['Summary'] = df_csv['Summary'].apply(clean_for_csv)
+            if 'Test Steps' in df_csv.columns:
+                df_csv['Test Steps'] = df_csv['Test Steps'].apply(clean_for_csv)
 
             # Download CSV button
             col1, col2 = st.columns([5, 1])
@@ -258,18 +315,28 @@ try:
 
             st.caption(f"Showing all {len(all_test_cases)} test cases")
 
-            # Display test cases table
+            # Display test cases table with dynamic column config
+            column_config = {}
+            for col in df_display.columns:
+                if col in ['Test ID', 'Test Key']:
+                    column_config[col] = st.column_config.TextColumn(col, width="medium")
+                elif col == 'Story Key':
+                    column_config[col] = st.column_config.TextColumn(col, width="small")
+                elif col == 'Title':
+                    column_config[col] = st.column_config.TextColumn(col, width="medium")
+                elif col == 'Summary':
+                    column_config[col] = st.column_config.TextColumn(col, width="medium")
+                elif col == 'Test Steps':
+                    column_config[col] = st.column_config.TextColumn(col, width="large")
+                elif col == 'Step Count':
+                    column_config[col] = st.column_config.TextColumn(col, width="small")
+
             st.dataframe(
-                df_test_cases,
+                df_display,
                 width='stretch',
                 height=600,
                 hide_index=True,
-                column_config={
-                    "test_key": st.column_config.TextColumn("Test Key", width="medium"),
-                    "story_key": st.column_config.TextColumn("Story Key", width="small"),
-                    "summary": st.column_config.TextColumn("Summary", width="large"),
-                    "step_count": st.column_config.TextColumn("Steps", width="small")
-                }
+                column_config=column_config
             )
         else:
             st.info("No test cases stored in ChromaDB yet.")
@@ -291,6 +358,22 @@ try:
             # Create DataFrame for test steps
             df_test_steps = pd.DataFrame(all_test_steps)
 
+            # Select columns to display
+            display_cols = []
+            if 'test_case_key' in df_test_steps.columns:
+                display_cols.append('test_case_key')
+            if 'step_number' in df_test_steps.columns:
+                display_cols.append('step_number')
+            if 'action' in df_test_steps.columns:
+                display_cols.append('action')
+            if 'data' in df_test_steps.columns:
+                display_cols.append('data')
+            if 'expected_result' in df_test_steps.columns:
+                display_cols.append('expected_result')
+
+            # Filter to show only available columns
+            df_display = df_test_steps[display_cols].copy()
+
             # Additional cleaning for CSV export
             def clean_for_csv(text):
                 if not isinstance(text, str):
@@ -304,10 +387,12 @@ try:
                     text = text.replace(old, new)
                 return text
 
-            # Apply cleaning to action and expected_result columns
-            df_csv = df_test_steps.copy()
+            # Apply cleaning to text columns
+            df_csv = df_display.copy()
             if 'action' in df_csv.columns:
                 df_csv['action'] = df_csv['action'].apply(clean_for_csv)
+            if 'data' in df_csv.columns:
+                df_csv['data'] = df_csv['data'].apply(clean_for_csv)
             if 'expected_result' in df_csv.columns:
                 df_csv['expected_result'] = df_csv['expected_result'].apply(clean_for_csv)
 
@@ -329,7 +414,7 @@ try:
 
             # Display test steps table
             st.dataframe(
-                df_test_steps,
+                df_display,
                 width='stretch',
                 height=600,
                 hide_index=True,
@@ -337,6 +422,7 @@ try:
                     "test_case_key": st.column_config.TextColumn("Test Key", width="medium"),
                     "step_number": st.column_config.NumberColumn("Step #", width="small"),
                     "action": st.column_config.TextColumn("Action", width="large"),
+                    "data": st.column_config.TextColumn("Data", width="medium"),
                     "expected_result": st.column_config.TextColumn("Expected Result", width="large")
                 }
             )

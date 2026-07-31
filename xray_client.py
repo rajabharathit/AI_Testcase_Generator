@@ -133,6 +133,74 @@ class XrayCloudClient:
         except requests.exceptions.RequestException as e:
             raise Exception(f"Failed to get tests from Test Execution: {str(e)}")
     
+    def get_tests_for_story(self, story_key: str) -> List[str]:
+        """
+        Get all test keys that are linked to a story
+
+        Args:
+            story_key: Story key (e.g., 'AGRDIG-3059')
+
+        Returns:
+            List of test case keys
+        """
+        if not self.token:
+            self.authenticate()
+
+        # Use GraphQL to find tests linked to the story
+        # Using JQL: issue in testIssues("story_key")
+        query = """
+        query($jql: String!, $limit: Int!) {
+            getTests(jql: $jql, limit: $limit) {
+                total
+                results {
+                    issueId
+                    jira(fields: ["key", "summary"])
+                }
+            }
+        }
+        """
+
+        variables = {
+            "jql": f'issue in testIssues("{story_key}")',
+            "limit": 100
+        }
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+
+        try:
+            response = requests.post(
+                self.graphql_url,
+                json={"query": query, "variables": variables},
+                headers=headers,
+                timeout=30
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            # Check for GraphQL errors
+            if 'errors' in data:
+                error_msg = data['errors'][0].get('message', 'Unknown GraphQL error')
+                raise Exception(f"GraphQL error: {error_msg}")
+
+            # Extract test keys
+            test_keys = []
+            results = data.get('data', {}).get('getTests', {}).get('results', [])
+
+            for result in results:
+                test_key = result.get('jira', {}).get('key')
+                if test_key:
+                    test_keys.append(test_key)
+
+            print(f"Found {len(test_keys)} tests linked to story {story_key}")
+            return test_keys
+
+        except Exception as e:
+            print(f"Warning: Could not fetch tests for story {story_key}: {str(e)}")
+            return []
+
     def get_test_details_with_steps(self, test_key: str) -> Dict:
         """
         Get full test case details including steps using GraphQL
@@ -328,3 +396,176 @@ class XrayCloudClient:
         print(f"\n=================================\n")
         print(f"{Colors.GREEN}✓ Excel file created: {output_file}{Colors.RESET}\n")
         return output_file
+
+    # ========== CREATE OPERATIONS (NEW) ==========
+
+    def create_test_in_jira(self, project_key: str, summary: str,
+                           steps: List[Dict], story_key: str = None,
+                           description: str = "") -> Dict:
+        """
+        Create a Test issue in Jira with Xray test steps
+
+        Args:
+            project_key: Jira project key (e.g., 'AGRDIG')
+            summary: Test case title
+            steps: List of test steps [{'Action': '...', 'Data': '...', 'Expected Result': '...'}]
+            story_key: Story to link test to (optional)
+            description: Test description (optional)
+
+        Returns:
+            Created test issue data with key
+        """
+        if not self.token:
+            self.authenticate()
+
+        from jira_service import JiraService
+        jira_service = JiraService()
+
+        # Step 1: Create Test issue in Jira
+        print(f"Creating Test issue in Jira: {summary}")
+
+        test_issue = jira_service.create_test_issue(
+            project_key=project_key,
+            summary=summary,
+            description=description,
+            story_key=story_key
+        )
+
+        test_key = test_issue['key']
+        print(f"{Colors.GREEN}✓ Test issue created: {test_key}{Colors.RESET}")
+
+        # Step 2: Add test steps to Xray
+        print(f"Adding test steps to Xray...")
+        self.add_test_steps(test_key, steps)
+        print(f"{Colors.GREEN}✓ Test steps added to {test_key}{Colors.RESET}")
+
+        return {
+            'key': test_key,
+            'id': test_issue['id'],
+            'summary': summary,
+            'steps_count': len(steps)
+        }
+
+    def add_test_steps(self, test_key: str, steps: List[Dict]) -> bool:
+        """
+        Add/update test steps to an existing test in Xray
+
+        Args:
+            test_key: Test issue key (e.g., 'AGRDIG-6000')
+            steps: List of test steps
+
+        Returns:
+            True if successful
+        """
+        if not self.token:
+            self.authenticate()
+
+        # Format steps for Xray API
+        formatted_steps = []
+        for idx, step in enumerate(steps, 1):
+            formatted_steps.append({
+                "action": step.get('Action', ''),
+                "data": step.get('Data', ''),
+                "result": step.get('Expected Result', '')
+            })
+
+        # Xray REST API endpoint to update test steps
+        url = f"{self.base_url}/test/{test_key}/step"
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+
+        try:
+            response = requests.post(
+                url,
+                json={"steps": formatted_steps},
+                headers=headers,
+                timeout=30
+            )
+            response.raise_for_status()
+            return True
+        except requests.exceptions.RequestException as e:
+            print(f"Error adding steps to {test_key}: {str(e)}")
+            return False
+
+    def create_test_execution(self, project_key: str, test_keys: List[str],
+                             summary: str = None, story_key: str = None) -> Dict:
+        """
+        Create a Test Execution and add tests to it
+
+        Args:
+            project_key: Jira project key (e.g., 'AGRDIG')
+            test_keys: List of test keys to add to execution
+            summary: Test execution summary (optional)
+            story_key: Story to link execution to (optional)
+
+        Returns:
+            Test execution data
+        """
+        if not self.token:
+            self.authenticate()
+
+        from jira_service import JiraService
+        jira_service = JiraService()
+
+        # Create Test Execution issue in Jira
+        if not summary:
+            summary = f"Test Execution for {story_key}" if story_key else "AI Generated Test Execution"
+
+        print(f"Creating Test Execution: {summary}")
+
+        test_exec = jira_service.create_test_execution(
+            project_key=project_key,
+            summary=summary,
+            story_key=story_key
+        )
+
+        test_exec_key = test_exec['key']
+        print(f"{Colors.GREEN}✓ Test Execution created: {test_exec_key}{Colors.RESET}")
+
+        # Add tests to execution using Xray API
+        self.add_tests_to_execution(test_exec_key, test_keys)
+
+        return {
+            'key': test_exec_key,
+            'id': test_exec['id'],
+            'summary': summary,
+            'test_count': len(test_keys)
+        }
+
+    def add_tests_to_execution(self, test_exec_key: str, test_keys: List[str]) -> bool:
+        """
+        Add tests to an existing Test Execution
+
+        Args:
+            test_exec_key: Test Execution key
+            test_keys: List of test keys to add
+
+        Returns:
+            True if successful
+        """
+        if not self.token:
+            self.authenticate()
+
+        url = f"{self.base_url}/testexec/{test_exec_key}/test"
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+
+        try:
+            response = requests.post(
+                url,
+                json={"add": test_keys},
+                headers=headers,
+                timeout=30
+            )
+            response.raise_for_status()
+            print(f"{Colors.GREEN}✓ Added {len(test_keys)} tests to {test_exec_key}{Colors.RESET}")
+            return True
+        except requests.exceptions.RequestException as e:
+            print(f"Error adding tests to execution: {str(e)}")
+            return False

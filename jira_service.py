@@ -259,3 +259,297 @@ class JiraService:
             params["projectKeyOrId"] = project_key_or_id
 
         return self._make_request("GET", endpoint, params=params)
+
+    # ========== EPIC OPERATIONS ==========
+
+    def get_epic(self, epic_key: str) -> Optional[Dict]:
+        """
+        Get epic details by key
+
+        Args:
+            epic_key: Epic key (e.g., 'AGRDIG-1000')
+
+        Returns:
+            Epic data or None if not found
+        """
+        try:
+            return self.get_issue(epic_key)
+        except Exception as e:
+            print(f"Error fetching epic {epic_key}: {e}")
+            return None
+
+    def get_stories_in_epic(self, epic_key: str,
+                           max_results: int = 100) -> List[Dict]:
+        """
+        Get all stories in an epic
+
+        Args:
+            epic_key: Epic key (e.g., 'AGRDIG-1000')
+            max_results: Maximum number of results per page
+
+        Returns:
+            List of story issues
+        """
+        try:
+            # Try multiple JQL queries for epic link (different Jira versions)
+            jql_queries = [
+                f'parent = {epic_key}',  # Newer Jira
+                f'"Epic Link" = {epic_key}',  # Older Jira
+                f'cf[10014] = {epic_key}'  # Custom field
+            ]
+
+            all_stories = []
+
+            for jql in jql_queries:
+                try:
+                    start_at = 0
+
+                    while True:
+                        result = self.search_issues(
+                            jql=jql,
+                            start_at=start_at,
+                            max_results=max_results,
+                            fields=['*all']  # Request all fields
+                        )
+
+                        if not result or 'issues' not in result:
+                            break
+
+                        issues = result['issues']
+                        if not issues:
+                            break
+
+                        # Add unique stories only
+                        for issue in issues:
+                            issue_key = issue.get('key')
+                            if issue_key:
+                                # Check if already in list
+                                if not any(s.get('key') == issue_key for s in all_stories):
+                                    all_stories.append(issue)
+
+                        # Check if there are more results
+                        total = result.get('total', 0)
+                        if start_at + max_results >= total:
+                            break
+
+                        start_at += max_results
+
+                    # If we found stories, no need to try other queries
+                    if all_stories:
+                        print(f"Found {len(all_stories)} stories using JQL: {jql}")
+                        break
+
+                except Exception as e:
+                    # Try next JQL query
+                    print(f"JQL query failed ({jql}): {e}")
+                    continue
+
+            return all_stories
+
+        except Exception as e:
+            print(f"Error fetching stories in epic {epic_key}: {e}")
+            import traceback
+            traceback.print_exc()
+            return []
+
+    def get_epic_summary(self, epic_key: str) -> Dict:
+        """
+        Get epic summary with story count and preview
+
+        Args:
+            epic_key: Epic key (e.g., 'AGRDIG-1000')
+
+        Returns:
+            Dict with epic details and story summary
+        """
+        try:
+            # Get epic details
+            epic = self.get_epic(epic_key)
+            if not epic:
+                return {'error': 'Epic not found'}
+
+            fields = epic.get('fields', {})
+
+            # Try multiple methods to get child stories
+            stories = []
+
+            # Method 1: Check subtasks field (for child issues)
+            subtasks = fields.get('subtasks', [])
+            if subtasks:
+                print(f"Found {len(subtasks)} subtasks in epic")
+                # Fetch full details for each subtask
+                for subtask in subtasks:
+                    subtask_key = subtask.get('key')
+                    if subtask_key:
+                        try:
+                            full_issue = self.get_issue(subtask_key)
+                            if full_issue:
+                                stories.append(full_issue)
+                        except Exception as e:
+                            print(f"Could not fetch subtask {subtask_key}: {e}")
+
+            # Method 2: Check issue links (for "relates to" or other link types)
+            if not stories:
+                issue_links = fields.get('issuelinks', [])
+                print(f"Found {len(issue_links)} issue links")
+                for link in issue_links:
+                    # Check both inward and outward issues
+                    linked_issue = link.get('inwardIssue') or link.get('outwardIssue')
+                    if linked_issue:
+                        linked_key = linked_issue.get('key')
+                        if linked_key:
+                            try:
+                                full_issue = self.get_issue(linked_key)
+                                if full_issue:
+                                    stories.append(full_issue)
+                            except Exception as e:
+                                print(f"Could not fetch linked issue {linked_key}: {e}")
+
+            # Method 3: Use JQL search (Epic Link or parent relationship)
+            if not stories:
+                stories = self.get_stories_in_epic(epic_key)
+
+            return {
+                'epic_key': epic_key,
+                'epic_name': fields.get('summary', ''),
+                'description': fields.get('description', ''),
+                'status': fields.get('status', {}).get('name', ''),
+                'story_count': len(stories),
+                'stories': stories
+            }
+
+        except Exception as e:
+            print(f"Error getting epic summary: {e}")
+            import traceback
+            traceback.print_exc()
+            return {'error': str(e)}
+
+    # ========== TEST CREATION OPERATIONS ==========
+
+    def create_test_issue(self, project_key: str, summary: str,
+                         description: str = "", story_key: str = None) -> Dict:
+        """
+        Create a Test type issue in Jira
+
+        Args:
+            project_key: Project key (e.g., 'AGRDIG')
+            summary: Test title
+            description: Test description
+            story_key: Story to link to (optional)
+
+        Returns:
+            Created issue data
+        """
+        endpoint = "/rest/api/3/issue"
+
+        payload = {
+            "fields": {
+                "project": {
+                    "key": project_key
+                },
+                "summary": summary,
+                "description": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": description
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "issuetype": {
+                    "name": "Test"
+                }
+            }
+        }
+
+        try:
+            response = self._make_request("POST", endpoint, data=payload)
+
+            # Link to story if provided
+            if story_key and 'key' in response:
+                self.link_issue(response['key'], story_key, link_type="Tests")
+
+            return response
+
+        except Exception as e:
+            raise Exception(f"Failed to create test issue: {str(e)}")
+
+    def create_test_execution(self, project_key: str, summary: str,
+                             story_key: str = None) -> Dict:
+        """
+        Create a Test Execution issue in Jira
+
+        Args:
+            project_key: Project key (e.g., 'AGRDIG')
+            summary: Test execution title
+            story_key: Story to link to (optional)
+
+        Returns:
+            Created issue data
+        """
+        endpoint = "/rest/api/3/issue"
+
+        payload = {
+            "fields": {
+                "project": {
+                    "key": project_key
+                },
+                "summary": summary,
+                "issuetype": {
+                    "name": "Test Execution"
+                }
+            }
+        }
+
+        try:
+            response = self._make_request("POST", endpoint, data=payload)
+
+            # Link to story if provided
+            if story_key and 'key' in response:
+                self.link_issue(response['key'], story_key, link_type="Tests")
+
+            return response
+
+        except Exception as e:
+            raise Exception(f"Failed to create test execution: {str(e)}")
+
+    def link_issue(self, issue_key: str, linked_issue_key: str,
+                  link_type: str = "Tests") -> bool:
+        """
+        Create a link between two issues
+
+        Args:
+            issue_key: Source issue key
+            linked_issue_key: Target issue key to link to
+            link_type: Link type name (default: "Tests")
+
+        Returns:
+            True if successful
+        """
+        endpoint = "/rest/api/3/issueLink"
+
+        payload = {
+            "type": {
+                "name": link_type
+            },
+            "inwardIssue": {
+                "key": issue_key
+            },
+            "outwardIssue": {
+                "key": linked_issue_key
+            }
+        }
+
+        try:
+            self._make_request("POST", endpoint, data=payload)
+            return True
+        except Exception as e:
+            print(f"Warning: Failed to link {issue_key} to {linked_issue_key}: {str(e)}")
+            return False

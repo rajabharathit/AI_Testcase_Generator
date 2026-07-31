@@ -107,7 +107,7 @@ class ChromaTestCaseStorage:
         return text.strip()
 
     def __init__(self, persist_directory: str = "./chroma_db"):
-        """Initialize ChromaDB client with 2 collections (stories and test_cases).
+        """Initialize ChromaDB client with 4 collections (epics, stories, test_cases, imports).
         Test steps are stored as JSON in test_cases metadata."""
         try:
             self.client = chromadb.PersistentClient(path=persist_directory)
@@ -119,15 +119,25 @@ class ChromaTestCaseStorage:
                 anonymized_telemetry=False
             ))
 
-        # Create or get 2 collections (stories and test_cases only)
+        # Create or get collections
+        self.epics = self.client.get_or_create_collection(
+            name="epics",
+            metadata={"description": "JIRA Epics"}
+        )
+
         self.stories = self.client.get_or_create_collection(
             name="stories",
             metadata={"description": "JIRA Stories"}
         )
 
         self.test_cases = self.client.get_or_create_collection(
-            name="test_cases_v2",  # New collection name to avoid conflicts
+            name="test_cases_v2",
             metadata={"description": "Test Cases with steps as JSON in metadata"}
+        )
+
+        self.bulk_imports = self.client.get_or_create_collection(
+            name="bulk_imports",
+            metadata={"description": "Bulk import tracking records"}
         )
 
     # ========== STORAGE METHODS (2-COLLECTION WITH STEPS AS JSON) ==========
@@ -229,7 +239,8 @@ class ChromaTestCaseStorage:
         return stats
 
     def store_story(self, story_key: str, summary: str, description: str,
-                   test_case_count: int, update_existing: bool = False) -> Dict:
+                   test_case_count: int = 0, update_existing: bool = False,
+                   epic_key: str = None, **kwargs) -> Dict:
         """Store a single story in stories collection"""
         # Check if story exists
         try:
@@ -249,7 +260,12 @@ class ChromaTestCaseStorage:
         story_description = ""
         acceptance_criteria = ""
 
-        if "Description:" in description and "Acceptance Criteria:" in description:
+        # Check if acceptance_criteria is provided as a kwarg (from story import)
+        if 'acceptance_criteria' in kwargs:
+            acceptance_criteria = kwargs.pop('acceptance_criteria')  # Remove from kwargs
+            story_description = description
+        elif "Description:" in description and "Acceptance Criteria:" in description:
+            # Parse from combined description (from epic import)
             parts = description.split("Acceptance Criteria:")
             desc_part = parts[0].replace("Description:", "").strip()
             ac_part = parts[1].strip() if len(parts) > 1 else ""
@@ -276,6 +292,15 @@ class ChromaTestCaseStorage:
             "stored_at": datetime.now().isoformat()
         }
 
+        # Add epic_key if provided
+        if epic_key:
+            metadata["epic_key"] = epic_key
+
+        # Add any additional kwargs to metadata
+        for key, value in kwargs.items():
+            if key not in metadata:
+                metadata[key] = str(value)
+
         # Add to collection
         self.stories.add(
             ids=[story_key],
@@ -287,7 +312,8 @@ class ChromaTestCaseStorage:
         return {'action': action, 'story_key': story_key}
 
     def store_test_case_with_steps(self, test_key: str, story_key: str, summary: str,
-                                   steps: List[Dict], update_existing: bool = False) -> Dict:
+                                   steps: List[Dict], update_existing: bool = False,
+                                   title: str = None) -> Dict:
         """
         Store a single test case with ALL steps as a formatted string in metadata (single row)
 
@@ -297,6 +323,7 @@ class ChromaTestCaseStorage:
             summary: Test case summary
             steps: List of step dictionaries with Step, Action, Data, Expected Result
             update_existing: Whether to update if exists
+            title: Test case title (optional, defaults to summary)
 
         Returns:
             Dictionary with action performed
@@ -317,6 +344,11 @@ class ChromaTestCaseStorage:
 
         # Clean text
         summary = self._clean_text(summary)
+        # Use title if provided, otherwise use summary
+        if title is None:
+            title = summary
+        else:
+            title = self._clean_text(title)
 
         # Convert steps to formatted string
         steps_string = ""
@@ -350,14 +382,16 @@ class ChromaTestCaseStorage:
 
         steps_json = json.dumps(cleaned_steps)
 
-        # Prepare document (for embedding) - include summary and all step text
+        # Prepare document (for embedding) - include title and all step text
         step_actions = ' '.join([s['Action'] for s in cleaned_steps if s['Action']])
-        document = f"{summary} {step_actions}"
+        document = f"{title} {step_actions}"
 
         # Metadata - store steps as both string and JSON
         metadata = {
             "test_key": test_key,
+            "test_case_key": test_key,  # Also store as test_case_key for consistency
             "story_key": story_key,
+            "title": title,  # Add title
             "summary": summary,
             "step_count": str(len(steps)),
             "steps_string": steps_string,  # ALL STEPS AS FORMATTED STRING!
@@ -398,6 +432,8 @@ class ChromaTestCaseStorage:
             if results and results['ids']:
                 for idx, story_id in enumerate(results['ids']):
                     metadata = results['metadatas'][idx] if results['metadatas'] else {}
+                    test_count = int(metadata.get('test_case_count', 0))
+
                     # Clean text when retrieving to fix any encoding issues
                     stories.append({
                         'id': story_id,
@@ -405,7 +441,8 @@ class ChromaTestCaseStorage:
                         'title': self._clean_text(metadata.get('title', metadata.get('summary', ''))),
                         'description': self._clean_text(metadata.get('description', '')),
                         'acceptance_criteria': self._clean_text(metadata.get('acceptance_criteria', '')),
-                        'test_case_count': metadata.get('test_case_count', '0')
+                        'test_case_count': metadata.get('test_case_count', '0'),
+                        'has_test_cases': 'Yes' if test_count > 0 else 'No'
                     })
 
             return stories
@@ -437,7 +474,9 @@ class ChromaTestCaseStorage:
                     test_cases.append({
                         'id': tc_id,
                         'test_key': metadata.get('test_key', ''),
+                        'test_case_key': metadata.get('test_case_key', ''),  # Add test_case_key
                         'story_key': metadata.get('story_key', ''),
+                        'title': self._clean_text(metadata.get('title', '')),  # Add title
                         'summary': self._clean_text(metadata.get('summary', '')),
                         'step_count': metadata.get('step_count', '0'),
                         'steps_string': steps_string,  # Formatted string
@@ -455,7 +494,8 @@ class ChromaTestCaseStorage:
         try:
             test_cases = self.get_all_test_cases_new()
             for tc in test_cases:
-                test_key = tc.get('test_key', '')
+                # Use test_case_key if available, otherwise fall back to test_key or id
+                test_key = tc.get('test_case_key') or tc.get('test_key') or tc.get('id', '')
                 steps = tc.get('steps', [])
                 for step in steps:
                     all_steps.append({
@@ -495,7 +535,9 @@ class ChromaTestCaseStorage:
                 test_cases.append({
                     'id': tc_id,
                     'test_key': metadata.get('test_key', ''),
+                    'test_case_key': metadata.get('test_case_key', ''),
                     'story_key': metadata.get('story_key', ''),
+                    'title': metadata.get('title', ''),  # Add title
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
                     'steps_string': steps_string,  # Formatted string
@@ -528,7 +570,9 @@ class ChromaTestCaseStorage:
                 return {
                     'id': results['ids'][0],
                     'test_key': metadata.get('test_key', ''),
+                    'test_case_key': metadata.get('test_case_key', ''),
                     'story_key': metadata.get('story_key', ''),
+                    'title': metadata.get('title', ''),  # Add title
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
                     'steps_string': steps_string,  # Formatted string
@@ -624,3 +668,362 @@ class ChromaTestCaseStorage:
             print("✓ All collections cleared (Stories, Test Cases)")
         except Exception as e:
             print(f"Error clearing collections: {e}")
+
+    # ========== EPIC OPERATIONS ==========
+
+    def store_epic(self, epic_key: str, epic_name: str,
+                   description: str = "", status: str = "Active") -> bool:
+        """Store epic in ChromaDB"""
+        try:
+            cleaned_desc = self._clean_text(description)
+            document = f"{epic_name} {cleaned_desc}"
+
+            self.epics.upsert(
+                ids=[f"epic_{epic_key}"],
+                metadatas=[{
+                    "epic_key": epic_key,
+                    "epic_name": epic_name,
+                    "description": cleaned_desc,
+                    "status": status,
+                    "story_count": "0",
+                    "test_case_count": "0",
+                    "created_date": datetime.now().isoformat(),
+                    "last_updated": datetime.now().isoformat()
+                }],
+                documents=[document]
+            )
+            return True
+        except Exception as e:
+            print(f"Error storing epic {epic_key}: {e}")
+            return False
+
+    def update_epic_counts(self, epic_key: str,
+                          story_count: int = None,
+                          test_case_count: int = None) -> bool:
+        """Update epic story and test counts"""
+        try:
+            epic = self.get_epic(epic_key)
+            if epic:
+                if story_count is not None:
+                    epic['story_count'] = str(story_count)
+                if test_case_count is not None:
+                    epic['test_case_count'] = str(test_case_count)
+                epic['last_updated'] = datetime.now().isoformat()
+
+                self.epics.update(
+                    ids=[f"epic_{epic_key}"],
+                    metadatas=[epic]
+                )
+                return True
+            return False
+        except Exception as e:
+            print(f"Error updating epic counts: {e}")
+            return False
+
+    def get_epic(self, epic_key: str) -> Optional[Dict]:
+        """Get epic by key"""
+        try:
+            results = self.epics.get(
+                ids=[f"epic_{epic_key}"]
+            )
+            if results and results['metadatas'] and len(results['metadatas']) > 0:
+                return results['metadatas'][0]
+            return None
+        except Exception as e:
+            print(f"Error getting epic: {e}")
+            return None
+
+    def get_all_epics(self) -> List[Dict]:
+        """Get all epics"""
+        try:
+            results = self.epics.get()
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting all epics: {e}")
+            return []
+
+    # ========== BULK IMPORT OPERATIONS ==========
+
+    def create_import_record(self, import_id: str, epic_key: str,
+                            import_type: str = "epic_bulk") -> bool:
+        """Create import tracking record"""
+        try:
+            self.bulk_imports.add(
+                ids=[import_id],
+                metadatas=[{
+                    "import_id": import_id,
+                    "epic_key": epic_key,
+                    "import_type": import_type,
+                    "status": "in_progress",
+                    "started_at": datetime.now().isoformat(),
+                    "stories_imported": "0",
+                    "test_cases_imported": "0",
+                    "errors": "[]"
+                }],
+                documents=[f"Bulk import of epic {epic_key} started"]
+            )
+            return True
+        except Exception as e:
+            print(f"Error creating import record: {e}")
+            return False
+
+    def update_import_progress(self, import_id: str,
+                              stories_count: int = None,
+                              tests_count: int = None,
+                              errors: List[str] = None) -> bool:
+        """Update import progress"""
+        try:
+            record = self.bulk_imports.get(ids=[import_id])
+            if record and record['metadatas'] and len(record['metadatas']) > 0:
+                metadata = record['metadatas'][0]
+
+                if stories_count is not None:
+                    metadata['stories_imported'] = str(stories_count)
+                if tests_count is not None:
+                    metadata['test_cases_imported'] = str(tests_count)
+                if errors is not None:
+                    metadata['errors'] = json.dumps(errors)
+
+                self.bulk_imports.update(
+                    ids=[import_id],
+                    metadatas=[metadata]
+                )
+                return True
+            return False
+        except Exception as e:
+            print(f"Error updating import progress: {e}")
+            return False
+
+    def complete_import_record(self, import_id: str,
+                              stories: int = None,
+                              tests: int = None,
+                              status: str = "completed",
+                              errors: List[str] = None) -> bool:
+        """Mark import as complete"""
+        try:
+            record = self.bulk_imports.get(ids=[import_id])
+            if record and record['metadatas'] and len(record['metadatas']) > 0:
+                metadata = record['metadatas'][0]
+                metadata['status'] = status
+                metadata['completed_at'] = datetime.now().isoformat()
+
+                if stories is not None:
+                    metadata['stories_imported'] = str(stories)
+                if tests is not None:
+                    metadata['test_cases_imported'] = str(tests)
+                if errors is not None:
+                    metadata['errors'] = json.dumps(errors)
+
+                # Calculate duration
+                start = datetime.fromisoformat(metadata['started_at'])
+                end = datetime.now()
+                metadata['duration_seconds'] = str(int((end - start).total_seconds()))
+
+                self.bulk_imports.update(
+                    ids=[import_id],
+                    metadatas=[metadata],
+                    documents=[f"Bulk import {status} with {metadata['stories_imported']} stories and {metadata['test_cases_imported']} tests"]
+                )
+                return True
+            return False
+        except Exception as e:
+            print(f"Error completing import record: {e}")
+            return False
+
+    def get_import_record(self, import_id: str) -> Optional[Dict]:
+        """Get import record by ID"""
+        try:
+            results = self.bulk_imports.get(ids=[import_id])
+            if results and results['metadatas'] and len(results['metadatas']) > 0:
+                return results['metadatas'][0]
+            return None
+        except Exception as e:
+            print(f"Error getting import record: {e}")
+            return None
+
+    def get_all_imports(self) -> List[Dict]:
+        """Get all import records"""
+        try:
+            results = self.bulk_imports.get()
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting all imports: {e}")
+            return []
+
+    # ========== ENHANCED STORY OPERATIONS ==========
+
+    def store_story_with_epic(self, epic_key: str, story_key: str,
+                             summary: str, description: str, **kwargs) -> bool:
+        """Store story with epic linkage"""
+        try:
+            # Add epic_key to the metadata
+            return self.store_story(
+                story_key=story_key,
+                summary=summary,
+                description=description,
+                epic_key=epic_key,
+                imported_date=datetime.now().isoformat(),
+                **kwargs
+            )
+        except Exception as e:
+            print(f"Error storing story with epic: {e}")
+            return False
+
+    def get_stories_by_epic(self, epic_key: str) -> List[Dict]:
+        """Get all stories for an epic with has_test_cases field"""
+        try:
+            results = self.stories.get(
+                where={"epic_key": epic_key},
+                include=['metadatas']
+            )
+
+            stories = []
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    test_count = int(metadata.get('test_case_count', 0))
+                    story_data = dict(metadata)
+                    story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
+                    stories.append(story_data)
+
+            return stories
+        except Exception as e:
+            print(f"Error getting stories by epic: {e}")
+            return []
+
+    def get_stories_without_tests(self, epic_key: str = None) -> List[Dict]:
+        """Get stories that have no test cases"""
+        try:
+            where_clause = {"test_case_count": "0"}
+            if epic_key:
+                where_clause["epic_key"] = epic_key
+
+            results = self.stories.get(where=where_clause)
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting stories without tests: {e}")
+            return []
+
+    # ========== ENHANCED TEST CASE OPERATIONS ==========
+
+    def store_test_case_with_epic(self, epic_key: str,
+                                   source: str = "xray",
+                                   **test_data) -> bool:
+        """Store test case with epic and source tracking"""
+        try:
+            # Build metadata for test case
+            metadata = {
+                "test_case_key": test_data.get('test_case_key'),
+                "story_key": test_data.get('story_key'),
+                "epic_key": epic_key,
+                "title": test_data.get('title', ''),
+                "source": source,
+                "imported_date": datetime.now().isoformat()
+            }
+
+            # Handle steps
+            steps = test_data.get('steps', [])
+            if steps:
+                # Store as JSON
+                metadata['steps_json'] = json.dumps(steps)
+
+                # Store as formatted string
+                steps_string = self._format_steps_as_string(steps)
+                metadata['steps_string'] = steps_string
+
+                metadata['step_count'] = str(len(steps))
+
+            # Add any additional metadata
+            for key in ['test_execution_id', 'status']:
+                if key in test_data:
+                    metadata[key] = str(test_data[key])
+
+            # Create document for embedding
+            document = f"{metadata['title']} " + " ".join([
+                f"{step.get('Action', '')} {step.get('Data', '')} {step.get('Expected Result', '')}"
+                for step in steps
+            ])
+
+            self.test_cases.upsert(
+                ids=[test_data['test_case_key']],
+                metadatas=[metadata],
+                documents=[document]
+            )
+            return True
+        except Exception as e:
+            print(f"Error storing test case with epic: {e}")
+            return False
+
+    def _format_steps_as_string(self, steps: List[Dict]) -> str:
+        """Format steps as human-readable string"""
+        if not steps:
+            return ""
+
+        formatted = []
+        for step in steps:
+            step_num = step.get('Step', '')
+            action = step.get('Action', '')
+            data = step.get('Data', '')
+            expected = step.get('Expected Result', '')
+
+            step_text = f"Step {step_num}:\n"
+            step_text += f"  Action: {action}\n"
+            if data:
+                step_text += f"  Data: {data}\n"
+            step_text += f"  Expected Result: {expected}\n"
+            formatted.append(step_text)
+
+        return "\n".join(formatted)
+
+    def get_test_cases_by_epic(self, epic_key: str) -> List[Dict]:
+        """Get all test cases for an epic"""
+        try:
+            results = self.test_cases.get(
+                where={"epic_key": epic_key}
+            )
+
+            # Parse steps_json back to list
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    if 'steps_json' in metadata:
+                        try:
+                            metadata['steps'] = json.loads(metadata['steps_json'])
+                        except:
+                            metadata['steps'] = []
+
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting test cases by epic: {e}")
+            return []
+
+    def get_statistics_by_epic(self, epic_key: str) -> Dict:
+        """Get statistics for a specific epic"""
+        try:
+            stories = self.get_stories_by_epic(epic_key)
+            tests = self.get_test_cases_by_epic(epic_key)
+
+            stories_with_tests = len([
+                s for s in stories
+                if int(s.get('test_case_count', '0')) > 0
+            ])
+            stories_without_tests = len(stories) - stories_with_tests
+
+            avg_tests = round(len(tests) / len(stories), 2) if stories else 0
+
+            return {
+                'epic_key': epic_key,
+                'total_stories': len(stories),
+                'total_test_cases': len(tests),
+                'stories_with_tests': stories_with_tests,
+                'stories_without_tests': stories_without_tests,
+                'avg_tests_per_story': avg_tests
+            }
+        except Exception as e:
+            print(f"Error getting epic statistics: {e}")
+            return {
+                'epic_key': epic_key,
+                'total_stories': 0,
+                'total_test_cases': 0,
+                'stories_with_tests': 0,
+                'stories_without_tests': 0,
+                'avg_tests_per_story': 0
+            }

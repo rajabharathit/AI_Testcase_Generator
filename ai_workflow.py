@@ -128,21 +128,47 @@ class AITestGenerationWorkflow:
                     print(f"      {idx}. {sim_story.get('story_key')}: {sim_story.get('title', 'N/A')[:60]}... (Similarity: {similarity_score:.1f}%)")
                 print()
             
-            # Step 4: Retrieve test cases for similar stories
+            # Step 4: Retrieve test cases from similar stories
             print("📋 Step 4: Retrieving test cases from similar stories...")
             similar_test_cases = []
-            
+            stories_with_tests = []
+
             for sim_story in similar_stories:
                 test_cases = self.chroma_storage.get_test_cases_by_story(sim_story['story_key'])
-                similar_test_cases.extend(test_cases)
-            
+                if test_cases:
+                    similar_test_cases.extend(test_cases)
+                    stories_with_tests.append(sim_story['story_key'])
+
+            # Check if we have any test cases for reference from similar stories
+            if len(similar_test_cases) == 0:
+                result['error'] = "No test cases found for similar stories in database. The similar stories don't have test cases to use as reference format. Please import stories with test cases first or use 'Generate from Scratch' option."
+                result['workflow_steps'].append({
+                    'step': 4,
+                    'name': 'Retrieve Test Cases from Similar Stories',
+                    'status': 'failed',
+                    'details': f'Found {len(similar_stories)} similar stories, but none have test cases'
+                })
+                print(f"   ❌ Similar stories found, but no test cases available\n")
+                print(f"   💡 Tip: The similar stories need to have test cases as reference format\n")
+                print(f"   💡 Import stories with test cases first, or use 'Generate from Scratch' option\n")
+                return result
+
             result['workflow_steps'].append({
                 'step': 4,
-                'name': 'Retrieve Test Cases',
+                'name': 'Retrieve Test Cases from Similar Stories',
                 'status': 'success',
-                'details': f"Retrieved {len(similar_test_cases)} test cases"
+                'details': f"Retrieved {len(similar_test_cases)} test cases from {len(stories_with_tests)} similar stories"
             })
-            print(f"   ✅ Retrieved {len(similar_test_cases)} test cases from similar stories\n")
+            print(f"   ✅ Retrieved {len(similar_test_cases)} test cases from {len(stories_with_tests)} similar stories\n")
+
+            # Show which similar stories had test cases
+            if stories_with_tests:
+                print(f"   📋 Stories with test cases:")
+                for story_key in stories_with_tests[:3]:
+                    print(f"      - {story_key}")
+                if len(stories_with_tests) > 3:
+                    print(f"      ... and {len(stories_with_tests) - 3} more")
+                print()
             
             # Step 5: Generate test cases using AI
             print(f"🤖 Step 5: Generating {num_test_cases} test cases using AI...")
@@ -251,8 +277,30 @@ class AITestGenerationWorkflow:
         """Extract acceptance criteria from Jira fields"""
         from app import parse_adf_to_text
 
-        # Look for ADF fields with bullet lists or task lists (checkboxes)
-        skip_fields = ["attachment", "customfield_10223", "description"]
+        # Known AC field IDs from different Jira instances
+        known_ac_fields = [
+            'customfield_10091',  # Common AC field
+            'customfield_10092',
+            'customfield_10093',
+            'customfield_10050',
+            'Acceptance Criteria',
+            'acceptance_criteria'
+        ]
+
+        # Method 1: Check known AC field IDs first
+        for field_id in known_ac_fields:
+            if field_id in fields:
+                value = fields[field_id]
+                if value:
+                    if isinstance(value, dict) and value.get('type') == 'doc':
+                        parsed = parse_adf_to_text(value)
+                        if parsed and len(parsed.strip()) > 5:
+                            return parsed
+                    elif isinstance(value, str) and len(value.strip()) > 5:
+                        return value
+
+        # Method 2: Look for ADF fields with bullet lists or task lists (checkboxes)
+        skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"]
         potential_ac_fields = []
 
         for key in fields.keys():
@@ -263,23 +311,26 @@ class AITestGenerationWorkflow:
 
             if isinstance(field_value, dict) and field_value.get('type') == 'doc':
                 try:
-                    content = field_value.get('content', [])
-                    # Look for bullet lists OR task lists (checkboxes)
-                    has_bullet_list = any(node.get('type') in ['bulletList', 'taskList'] for node in content)
+                    parsed = parse_adf_to_text(field_value)
+                    if parsed and len(parsed.strip()) > 20:
+                        content = field_value.get('content', [])
+                        # Look for bullet lists OR task lists (checkboxes)
+                        has_list = any(node.get('type') in ['bulletList', 'taskList', 'orderedList']
+                                     for node in content)
 
-                    if has_bullet_list:
-                        parsed = parse_adf_to_text(field_value)
-                        if parsed and len(parsed.strip()) > 20:
-                            potential_ac_fields.append({
-                                'field_name': key,
-                                'parsed': parsed,
-                                'length': len(parsed)
-                            })
+                        priority = 10 if has_list else 5
+
+                        potential_ac_fields.append({
+                            'field_name': key,
+                            'parsed': parsed,
+                            'length': len(parsed),
+                            'priority': priority
+                        })
                 except:
                     continue
 
         if potential_ac_fields:
-            potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
+            potential_ac_fields.sort(key=lambda x: (x['priority'], x['length']), reverse=True)
             return potential_ac_fields[0]['parsed']
 
         return ""

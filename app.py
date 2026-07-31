@@ -504,57 +504,76 @@ def display_issue_details_section(jira_service: JiraService):
         acceptance_criteria = None
         ac_field_name = None
 
-        # Find acceptance criteria field by looking for ADF fields with bullet lists
-        # Strategy: Find all ADF fields, parse them, and identify which one has AC content
+        # Known AC field IDs from different Jira instances
+        known_ac_fields = [
+            'customfield_10091',  # Common AC field
+            'customfield_10092',
+            'customfield_10093',
+            'customfield_10050',
+            'Acceptance Criteria',
+            'acceptance_criteria'
+        ]
 
-        # Skip these fields (not AC)
-        skip_fields = ["attachment", "customfield_10223", "description"]
-
-        potential_ac_fields = []
-
-        for key in fields.keys():
-            # Skip known non-AC fields
-            if key.lower() in [f.lower() for f in skip_fields]:
-                continue
-
-            field_value = fields[key]
-
-            # Look for ADF format fields (type: "doc")
-            if isinstance(field_value, dict) and field_value.get('type') == 'doc':
-                # Try to parse and check if it has bullet list or task list content
-                try:
-                    # Check if the ADF contains bulletList or taskList nodes
-                    content = field_value.get('content', [])
-                    has_bullet_list = False
-
-                    for node in content:
-                        if node.get('type') in ['bulletList', 'taskList']:
-                            has_bullet_list = True
+        # Method 1: Check known AC field IDs first
+        for field_id in known_ac_fields:
+            if field_id in fields:
+                value = fields[field_id]
+                if value:
+                    if isinstance(value, dict) and value.get('type') == 'doc':
+                        parsed = parse_adf_to_text(value)
+                        if parsed and len(parsed.strip()) > 5:
+                            acceptance_criteria = value
+                            ac_field_name = field_id
+                            if field_id in rendered_fields:
+                                acceptance_criteria_rendered = rendered_fields[field_id]
                             break
+                    elif isinstance(value, str) and len(value.strip()) > 5:
+                        acceptance_criteria = value
+                        ac_field_name = field_id
+                        break
 
-                    if has_bullet_list:
-                        # Parse to get text length
+        # Method 2: Search for any custom field with ADF content (fallback)
+        if not acceptance_criteria:
+            skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"]
+            potential_ac_fields = []
+
+            for key in fields.keys():
+                # Skip known non-AC fields
+                if key.lower() in [f.lower() for f in skip_fields]:
+                    continue
+
+                field_value = fields[key]
+
+                # Look for ADF format fields (type: "doc")
+                if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                    try:
                         parsed = parse_adf_to_text(field_value)
                         if parsed and len(parsed.strip()) > 20:
+                            content = field_value.get('content', [])
+                            has_list = any(node.get('type') in ['bulletList', 'taskList', 'orderedList']
+                                         for node in content)
+
+                            priority = 10 if has_list else 5
+
                             potential_ac_fields.append({
                                 'field_name': key,
                                 'content': field_value,
                                 'parsed': parsed,
-                                'length': len(parsed)
+                                'length': len(parsed),
+                                'priority': priority
                             })
-                except:
-                    continue
+                    except:
+                        continue
 
-        # Use the longest ADF field with bullet lists as AC
-        if potential_ac_fields:
-            # Sort by length (longest first) - AC is usually substantial
-            potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
-            best_match = potential_ac_fields[0]
+            # Use the best match
+            if potential_ac_fields:
+                potential_ac_fields.sort(key=lambda x: (x['priority'], x['length']), reverse=True)
+                best_match = potential_ac_fields[0]
 
-            ac_field_name = best_match['field_name']
-            acceptance_criteria = best_match['content']
-            if ac_field_name in rendered_fields:
-                acceptance_criteria_rendered = rendered_fields[ac_field_name]
+                ac_field_name = best_match['field_name']
+                acceptance_criteria = best_match['content']
+                if ac_field_name in rendered_fields:
+                    acceptance_criteria_rendered = rendered_fields[ac_field_name]
 
         # Debug: Show what field was found (only in debug mode)
         # Uncomment this section if you need to debug field detection
@@ -679,9 +698,9 @@ def display_issue_details_section(jira_service: JiraService):
 
 def display_xray_test_cases_section():
     """Display Xray test case extraction section"""
-    st.header("🧪 Fetch Test Cases from Xray")
+    st.header("Fetch Test Cases from Xray")
 
-    st.info("💡 Enter a Story ID (e.g., EAG-3306) - the app will automatically find linked Test Executions and fetch all test cases with steps.")
+    st.info("Enter a Story ID (e.g., EAG-3306) - the app will automatically find linked Test Executions and fetch all test cases with steps.")
 
     # Display configuration
     col1, col2 = st.columns([1, 1])
@@ -690,9 +709,9 @@ def display_xray_test_cases_section():
         st.write(f"**JIRA URL:** {Config.JIRA_BASE_URL}")
         is_valid, error_msg = Config.validate_xray_config()
         if is_valid:
-            st.write("**Xray API:** ✅ Configured")
+            st.write("**Xray API:** Configured")
         else:
-            st.warning(f"⚠️ Xray API: {error_msg}")
+            st.warning(f"Xray API: {error_msg}")
 
     with col2:
         try:
@@ -700,10 +719,10 @@ def display_xray_test_cases_section():
             chroma_storage = ChromaTestCaseStorage()
             stats = chroma_storage.get_statistics()
             st.metric("Test Cases in ChromaDB", stats['total_test_cases'])
-            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">🔗 View ChromaDB Viewer</a>', unsafe_allow_html=True)
+            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">View ChromaDB Viewer</a>', unsafe_allow_html=True)
         except:
             st.metric("Test Cases in ChromaDB", "N/A")
-            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">🔗 View ChromaDB Viewer</a>', unsafe_allow_html=True)
+            st.markdown('<a href="/ChromaDB_Viewer" target="_blank">View ChromaDB Viewer</a>', unsafe_allow_html=True)
 
     st.markdown("---")
 
@@ -720,7 +739,7 @@ def display_xray_test_cases_section():
 
     with col2:
         st.write("")
-        fetch_tests = st.button("🔍 Fetch Test Cases", type="primary", width='stretch')
+        fetch_tests = st.button("Fetch Test Cases", type="primary", width='stretch')
 
     if fetch_tests and story_id:
         with st.spinner(f"Fetching story {story_id} and linked test executions..."):
@@ -730,12 +749,12 @@ def display_xray_test_cases_section():
                 story = jira_service.get_issue(story_id)
 
                 if not story:
-                    st.error(f"❌ Story {story_id} not found")
+                    st.error(f"Story {story_id} not found")
                 else:
                     fields = story.get('fields', {})
 
                     # Display story info
-                    st.success(f"✅ Story {story_id} found: {fields.get('summary', 'N/A')}")
+                    st.success(f"Story {story_id} found: {fields.get('summary', 'N/A')}")
 
                     # Step 2: Look for Sub-Test Executions in subtasks
                     start_time = time.time()
@@ -760,13 +779,13 @@ def display_xray_test_cases_section():
                     print("=================================\n")
 
                     if not test_executions:
-                        st.warning(f"⚠️ No Test Executions found linked to story {story_id}")
-                        st.info("💡 Make sure the story has Sub-Test Execution subtasks linked to it.")
+                        st.warning(f"No Test Executions found linked to story {story_id}")
+                        st.info("Make sure the story has Sub-Test Execution subtasks linked to it.")
                     else:
                         # Display found test executions
-                        st.info(f"📋 Found {len(test_executions)} Test Execution(s):")
+                        st.info(f"Found {len(test_executions)} Test Execution(s):")
                         for te in test_executions:
-                            st.write(f"  • {te['key']} - {te['summary']}")
+                            st.write(f"  - {te['key']} - {te['summary']}")
 
                         # Step 3: Fetch test cases from the first test execution
                         test_execution_id = test_executions[0]['key']
@@ -817,47 +836,60 @@ def display_xray_test_cases_section():
                                     # ADF format - parse it
                                     description = parse_adf_to_text(description)
 
-                                # Extract acceptance criteria (custom field)
-                                # Use the same logic as Story Details page - find ADF fields with bullet lists
+                                # Extract acceptance criteria using improved logic
                                 acceptance_criteria = ''
-                                skip_fields = ["attachment", "customfield_10223", "description"]
-                                potential_ac_fields = []
 
-                                for key in fields.keys():
-                                    # Skip known non-AC fields
-                                    if key.lower() in [f.lower() for f in skip_fields]:
-                                        continue
+                                # Known AC field IDs
+                                known_ac_fields = [
+                                    'customfield_10091', 'customfield_10092', 'customfield_10093',
+                                    'customfield_10050', 'Acceptance Criteria', 'acceptance_criteria'
+                                ]
 
-                                    field_value = fields[key]
-
-                                    # Look for ADF format fields (type: "doc")
-                                    if isinstance(field_value, dict) and field_value.get('type') == 'doc':
-                                        try:
-                                            # Check if the ADF contains bulletList or taskList nodes
-                                            content = field_value.get('content', [])
-                                            has_bullet_list = False
-
-                                            for node in content:
-                                                if node.get('type') in ['bulletList', 'taskList']:
-                                                    has_bullet_list = True
+                                # Method 1: Check known AC fields
+                                for field_id in known_ac_fields:
+                                    if field_id in fields:
+                                        value = fields[field_id]
+                                        if value:
+                                            if isinstance(value, dict) and value.get('type') == 'doc':
+                                                parsed = parse_adf_to_text(value)
+                                                if parsed and len(parsed.strip()) > 5:
+                                                    acceptance_criteria = parsed
                                                     break
+                                            elif isinstance(value, str) and len(value.strip()) > 5:
+                                                acceptance_criteria = value
+                                                break
 
-                                            if has_bullet_list:
-                                                # Parse to get text
+                                # Method 2: Fallback to auto-detection
+                                if not acceptance_criteria:
+                                    skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"]
+                                    potential_ac_fields = []
+
+                                    for key in fields.keys():
+                                        if key.lower() in [f.lower() for f in skip_fields]:
+                                            continue
+
+                                        field_value = fields[key]
+
+                                        if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                                            try:
                                                 parsed = parse_adf_to_text(field_value)
                                                 if parsed and len(parsed.strip()) > 20:
+                                                    content = field_value.get('content', [])
+                                                    has_list = any(node.get('type') in ['bulletList', 'taskList', 'orderedList']
+                                                                 for node in content)
+                                                    priority = 10 if has_list else 5
                                                     potential_ac_fields.append({
                                                         'field_name': key,
                                                         'parsed': parsed,
-                                                        'length': len(parsed)
+                                                        'length': len(parsed),
+                                                        'priority': priority
                                                     })
-                                        except:
-                                            continue
+                                            except:
+                                                continue
 
-                                # Use the longest ADF field with bullet lists as AC
-                                if potential_ac_fields:
-                                    potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
-                                    acceptance_criteria = potential_ac_fields[0]['parsed']
+                                    if potential_ac_fields:
+                                        potential_ac_fields.sort(key=lambda x: (x['priority'], x['length']), reverse=True)
+                                        acceptance_criteria = potential_ac_fields[0]['parsed']
 
                                 st.session_state.xray_story_description = description
                                 st.session_state.xray_story_acceptance_criteria = acceptance_criteria
@@ -1137,6 +1169,182 @@ def display_xray_test_cases_section():
     # Display persistent check result message OUTSIDE columns (below buttons, above table)
     if st.session_state.get('xray_chroma_check_result'):
         st.markdown(st.session_state.xray_chroma_check_result)
+
+
+def display_story_import_section():
+    """Display Story/Epic Import section"""
+    st.header("Import to ChromaDB")
+
+    st.info("Enter a Story ID or Epic ID to import from Jira/Xray to ChromaDB")
+
+    # Import type selector
+    import_type = st.radio(
+        "Import Type",
+        options=["Single Story", "Bulk Epic"],
+        horizontal=True,
+        help="Choose to import one story or all stories in an epic"
+    )
+
+    col1, col2 = st.columns([3, 1])
+
+    with col1:
+        if import_type == "Single Story":
+            issue_id = st.text_input(
+                "Story ID",
+                placeholder="e.g., AGRDIG-3059",
+                help="Enter the Jira Story ID to import",
+                key="import_story_id"
+            )
+        else:
+            issue_id = st.text_input(
+                "Epic ID",
+                placeholder="e.g., AGRDIG-1000",
+                help="Enter the Jira Epic ID to import all stories",
+                key="import_epic_id"
+            )
+
+    with col2:
+        st.write("")
+        st.write("")
+        if import_type == "Single Story":
+            import_btn = st.button("Import Story", type="primary", use_container_width=True)
+        else:
+            import_btn = st.button("Import Epic", type="primary", use_container_width=True)
+
+    if import_btn and issue_id:
+        if import_type == "Single Story":
+            # Single Story Import
+            try:
+                from story_import_workflow import StoryImportWorkflow
+
+                workflow = StoryImportWorkflow()
+
+                with st.spinner(f"Importing story {issue_id}..."):
+                    result = workflow.import_story_with_tests(issue_id)
+
+                if result['success']:
+                    st.success(f"Successfully imported story {issue_id}!")
+
+                    # Display summary
+                    col1, col2, col3 = st.columns(3)
+
+                    with col1:
+                        st.metric("Story Stored", "Yes" if result['story_stored'] else "No")
+
+                    with col2:
+                        st.metric("Test Cases Stored", result['test_cases_stored'])
+
+                    with col3:
+                        st.metric("Test Executions Found", result['test_executions_found'])
+
+                    # Show details
+                    st.markdown("---")
+                    st.subheader("Import Details")
+
+                    st.markdown(f"**Story Key:** {result['story_key']}")
+                    st.markdown(f"**Test Cases Found:** {result['test_cases_stored']}")
+                    st.markdown(f"**Test Executions Found:** {result['test_executions_found']}")
+
+                    if result['test_cases_stored'] > 0:
+                        st.success(f"Story has test cases (marked as 'Yes')")
+                    else:
+                        st.warning(f"Story has no test cases (marked as 'No')")
+
+                    # Show errors if any
+                    if result['errors']:
+                        with st.expander("Warnings and Errors", expanded=False):
+                            for error in result['errors']:
+                                st.warning(error)
+
+                    # Link to ChromaDB Viewer
+                    st.markdown("---")
+                    st.info("View imported data in [ChromaDB Viewer](/ChromaDB_Viewer)")
+
+                else:
+                    st.error(f"Failed to import story {issue_id}")
+                    for error in result['errors']:
+                        st.error(f"  - {error}")
+
+            except Exception as e:
+                st.error(f"Error: {str(e)}")
+                import traceback
+                with st.expander("Error Details"):
+                    st.code(traceback.format_exc())
+
+        else:
+            # Bulk Epic Import
+            try:
+                from epic_bulk_import import EpicBulkImportWorkflow
+
+                workflow = EpicBulkImportWorkflow()
+
+                # Progress tracking
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+
+                def update_progress(current, total, message):
+                    progress = current / total if total > 0 else 0
+                    progress_bar.progress(progress)
+                    status_text.text(f"{message} ({current}/{total})")
+
+                def update_status(message):
+                    status_text.text(message)
+
+                with st.spinner(f"Importing epic {issue_id}..."):
+                    result = workflow.import_epic(
+                        epic_key=issue_id,
+                        progress_callback=update_progress,
+                        status_callback=update_status
+                    )
+
+                progress_bar.empty()
+                status_text.empty()
+
+                if result['success']:
+                    st.success(f"Successfully imported epic {issue_id}!")
+
+                    # Display summary
+                    col1, col2, col3 = st.columns(3)
+
+                    with col1:
+                        st.metric("Stories Imported", result['stories_imported'])
+
+                    with col2:
+                        st.metric("Test Cases Imported", result['test_cases_imported'])
+
+                    with col3:
+                        duration = result.get('duration_seconds', 0)
+                        st.metric("Duration", f"{duration}s")
+
+                    # Show details
+                    st.markdown("---")
+                    st.subheader("Import Details")
+
+                    st.markdown(f"**Epic Key:** {result['epic_key']}")
+                    st.markdown(f"**Stories:** {result['stories_imported']}")
+                    st.markdown(f"**Test Cases:** {result['test_cases_imported']}")
+                    st.markdown(f"**Import ID:** {result['import_id']}")
+
+                    # Show errors if any
+                    if result['errors']:
+                        with st.expander("Warnings and Errors", expanded=False):
+                            for error in result['errors']:
+                                st.warning(error)
+
+                    # Link to ChromaDB Viewer
+                    st.markdown("---")
+                    st.info("View imported data in [ChromaDB Viewer](/ChromaDB_Viewer)")
+
+                else:
+                    st.error(f"Failed to import epic {issue_id}")
+                    for error in result['errors']:
+                        st.error(f"  - {error}")
+
+            except Exception as e:
+                st.error(f"Error: {str(e)}")
+                import traceback
+                with st.expander("Error Details"):
+                    st.code(traceback.format_exc())
 
 
 def display_label_search_section(jira_service: JiraService):
@@ -1532,11 +1740,12 @@ def main():
         return
 
     # Create tabs for different sections
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
         "Sprint Stories",
         "Story Details",
         "Xray Test Cases",
-        "🤖 AI Test Generator",
+        "AI Test Generator",
+        "Import Data",
         "Search by Label",
         "Advanced Search"
     ])
@@ -1554,9 +1763,12 @@ def main():
         display_ai_test_generator_section()
 
     with tab5:
-        display_label_search_section(st.session_state.jira_service)
+        display_story_import_section()
 
     with tab6:
+        display_label_search_section(st.session_state.jira_service)
+
+    with tab7:
         display_search_section(st.session_state.jira_service)
 
     # Footer
@@ -1566,7 +1778,7 @@ def main():
 
 def display_ai_test_generator_section():
     """Display AI Test Case Generator section"""
-    st.header("🤖 AI Test Case Generator")
+    st.header("AI Test Case Generator")
 
     st.markdown("""
     Generate comprehensive test cases automatically using AI.
@@ -1582,7 +1794,7 @@ def display_ai_test_generator_section():
     st.markdown("---")
 
     # Step 1: Fetch Story
-    st.subheader("📖 Step 1: Fetch Story from Jira")
+    st.subheader("Step 1: Fetch Story from Jira")
 
     col1, col2 = st.columns([3, 1])
 
@@ -1597,7 +1809,7 @@ def display_ai_test_generator_section():
     with col2:
         st.write("")  # Spacing
         st.write("")  # Spacing
-        fetch_button = st.button("🔍 Fetch Story", type="primary", use_container_width=True)
+        fetch_button = st.button("Fetch Story", type="primary", use_container_width=True)
 
     # Fetch story when button clicked
     if fetch_button and story_id:
@@ -1630,40 +1842,74 @@ def display_ai_test_generator_section():
                     description = parse_adf_to_text(description)
                 story_info['description'] = description
 
-                # Extract acceptance criteria (use rendered HTML if available)
-                skip_fields = ["attachment", "customfield_10223", "description"]
-                potential_ac_fields = []
+                # Extract acceptance criteria using improved logic
+                # Known AC field IDs from different Jira instances
+                known_ac_fields = [
+                    'customfield_10091',  # Common AC field
+                    'customfield_10092',
+                    'customfield_10093',
+                    'customfield_10050',
+                    'Acceptance Criteria',
+                    'acceptance_criteria'
+                ]
+
+                acceptance_criteria_text = ''
                 acceptance_criteria_html = None
                 ac_field_name = None
 
-                for key in fields.keys():
-                    if key.lower() in [f.lower() for f in skip_fields]:
-                        continue
+                # Method 1: Check known AC field IDs first
+                for field_id in known_ac_fields:
+                    if field_id in fields:
+                        value = fields[field_id]
+                        if value:
+                            if isinstance(value, dict) and value.get('type') == 'doc':
+                                parsed = parse_adf_to_text(value)
+                                if parsed and len(parsed.strip()) > 5:
+                                    acceptance_criteria_text = parsed
+                                    ac_field_name = field_id
+                                    break
+                            elif isinstance(value, str) and len(value.strip()) > 5:
+                                acceptance_criteria_text = value
+                                ac_field_name = field_id
+                                break
 
-                    field_value = fields[key]
+                # Method 2: Search for any custom field with ADF content (fallback)
+                if not acceptance_criteria_text:
+                    skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"]
+                    potential_ac_fields = []
 
-                    if isinstance(field_value, dict) and field_value.get('type') == 'doc':
-                        try:
-                            content = field_value.get('content', [])
-                            # Look for bullet lists OR task lists (checkboxes)
-                            has_list = any(node.get('type') in ['bulletList', 'taskList'] for node in content)
+                    for key in fields.keys():
+                        if key.lower() in [f.lower() for f in skip_fields]:
+                            continue
 
-                            if has_list:
+                        field_value = fields[key]
+
+                        if isinstance(field_value, dict) and field_value.get('type') == 'doc':
+                            try:
                                 parsed = parse_adf_to_text(field_value)
                                 if parsed and len(parsed.strip()) > 20:
+                                    content = field_value.get('content', [])
+                                    has_list = any(node.get('type') in ['bulletList', 'taskList', 'orderedList']
+                                                 for node in content)
+
+                                    priority = 10 if has_list else 5
+
                                     potential_ac_fields.append({
                                         'field_name': key,
                                         'parsed': parsed,
-                                        'length': len(parsed)
+                                        'length': len(parsed),
+                                        'priority': priority
                                     })
-                        except:
-                            continue
+                            except:
+                                continue
 
-                if potential_ac_fields:
-                    potential_ac_fields.sort(key=lambda x: x['length'], reverse=True)
-                    ac_field_name = potential_ac_fields[0]['field_name']
+                    if potential_ac_fields:
+                        potential_ac_fields.sort(key=lambda x: (x['priority'], x['length']), reverse=True)
+                        acceptance_criteria_text = potential_ac_fields[0]['parsed']
+                        ac_field_name = potential_ac_fields[0]['field_name']
 
-                    # Try to get rendered HTML version first (displays exactly like Jira)
+                # Try to get rendered HTML version if available
+                if ac_field_name:
                     if ac_field_name in rendered_fields:
                         import re
                         rendered_ac = rendered_fields[ac_field_name]
@@ -1672,12 +1918,10 @@ def display_ai_test_generator_section():
                             if clean_text.strip():
                                 acceptance_criteria_html = rendered_ac
 
-                    # If no rendered version, use parsed text
-                    if not acceptance_criteria_html:
-                        story_info['acceptance_criteria'] = potential_ac_fields[0]['parsed']
-                    else:
-                        story_info['acceptance_criteria'] = potential_ac_fields[0]['parsed']  # For AI processing
-                        story_info['acceptance_criteria_html'] = acceptance_criteria_html  # For display
+                # Set the values
+                story_info['acceptance_criteria'] = acceptance_criteria_text
+                if acceptance_criteria_html:
+                    story_info['acceptance_criteria_html'] = acceptance_criteria_html
 
                 # Store in session state
                 st.session_state.ai_fetched_story = story_info
@@ -1685,16 +1929,16 @@ def display_ai_test_generator_section():
                 st.rerun()
 
             else:
-                st.error(f"❌ Story {story_id} not found in Jira")
+                st.error(f"Story {story_id} not found in Jira")
 
         except Exception as e:
-            st.error(f"❌ Error fetching story: {str(e)}")
+            st.error(f"Error fetching story: {str(e)}")
             st.exception(e)
 
     # Step 2: Display Story Details and Confirmation
     if 'ai_fetched_story' in st.session_state:
         st.markdown("---")
-        st.subheader("📋 Step 2: Review Story Details")
+        st.subheader("Step 2: Review Story Details")
 
         story = st.session_state.ai_fetched_story
 
@@ -1714,30 +1958,30 @@ def display_ai_test_generator_section():
 
         st.markdown(f"**Title:** {story['title']}")
 
-        with st.expander("📄 Description", expanded=True):
-            st.write(story['description'] if story['description'] else "_No description available_")
+        with st.expander("Description", expanded=True):
+            st.write(story['description'] if story['description'] else "No description available")
 
-        with st.expander("✅ Acceptance Criteria", expanded=True):
+        with st.expander("Acceptance Criteria", expanded=True):
             # Use HTML version if available (displays exactly like Jira)
             if story.get('acceptance_criteria_html'):
                 st.markdown(story['acceptance_criteria_html'], unsafe_allow_html=True)
             elif story.get('acceptance_criteria'):
                 st.write(story['acceptance_criteria'])
             else:
-                st.write("_No acceptance criteria available_")
+                st.write("No acceptance criteria available")
 
         st.markdown("---")
-        st.subheader("🎯 Step 3: Choose Generation Method")
+        st.subheader("Step 3: Choose Generation Method")
 
         col1, col2 = st.columns(2)
 
         with col1:
-            st.markdown("### 🔍 Based on Similar Stories")
+            st.markdown("### Method 1: Based on Similar Stories")
             st.markdown("""
-            - AI will find similar stories in ChromaDB
-            - Generate tests based on existing patterns
-            - **Best for:** Stories similar to existing ones
-            - **Quality:** High (learns from examples)
+            - AI will find similar stories in database
+            - Generate tests based on existing test case formats
+            - Best for: Stories similar to existing ones
+            - Quality: High (learns from examples)
             """)
 
             num_similar = st.number_input(
@@ -1757,19 +2001,19 @@ def display_ai_test_generator_section():
             )
 
             generate_with_similar = st.button(
-                "🚀 Generate with Similar Stories",
+                "Generate with Similar Stories",
                 type="primary",
                 use_container_width=True,
                 key="gen_with_similar"
             )
 
         with col2:
-            st.markdown("### ✨ Generate from Scratch")
+            st.markdown("### Method 2: Generate from Scratch")
             st.markdown("""
             - AI generates without referencing similar stories
             - Creates tests based solely on story details
-            - **Best for:** Unique/new features
-            - **Quality:** Good (AI reasoning only)
+            - Best for: Unique or new features
+            - Quality: Good (AI reasoning only)
             """)
 
             num_tests_scratch = st.number_input(
@@ -1784,7 +2028,7 @@ def display_ai_test_generator_section():
             st.write("")  # Spacing
 
             generate_from_scratch = st.button(
-                "✨ Generate from Scratch",
+                "Generate from Scratch",
                 use_container_width=True,
                 key="gen_from_scratch"
             )
@@ -1796,7 +2040,7 @@ def display_ai_test_generator_section():
 
                 workflow = AITestGenerationWorkflow()
 
-                with st.spinner("🔄 Generating test cases based on similar stories..."):
+                with st.spinner("Generating test cases based on similar stories..."):
                     result = workflow.generate_tests_for_story(
                         story_id=story['story_key'],
                         num_similar_stories=num_similar,
@@ -1809,35 +2053,75 @@ def display_ai_test_generator_section():
                     st.session_state.ai_similar_stories = result['similar_stories']
                     st.session_state.ai_generation_method = 'similar'
 
-                    st.success(f"✅ Generated {len(result['generated_tests'])} test cases using similar stories!")
+                    st.success(f"Generated {len(result['generated_tests'])} test cases using similar stories!")
                     st.rerun()
                 else:
-                    st.error(f"❌ Generation failed: {result.get('error')}")
+                    error_msg = result.get('error', 'Unknown error')
+
+                    # Check if error is about missing test cases in similar stories
+                    if "No test cases found for similar stories" in error_msg or "No test cases available in database" in error_msg:
+                        st.error(error_msg)
+
+                        st.markdown("---")
+                        st.subheader("What Happened:")
+
+                        st.info("""
+                        The system found similar stories, but they don't have test cases to use as reference format.
+
+                        The AI needs existing test cases from similar stories to learn the format and structure.
+                        """)
+
+                        st.markdown("---")
+                        st.subheader("What to do next:")
+
+                        col1, col2 = st.columns(2)
+
+                        with col1:
+                            st.markdown("### Option 1: Import Stories with Test Cases")
+                            st.success("""
+                            Recommended for high quality
+
+                            Go to Import Story tab and import stories that have test cases.
+
+                            Steps:
+                            1. Enter a Story ID that has test cases (e.g., AGRDIG-3059)
+                            2. Click Import Story
+                            3. Verify it shows "Has Test Cases: Yes"
+                            4. Come back to this tab and try again
+
+                            Why: The AI will use those test cases as reference format to generate high-quality tests.
+                            """)
+
+                        with col2:
+                            st.markdown("### Option 2: Generate from Scratch")
+                            st.warning("""
+                            Quick but lower quality
+
+                            Use the Generate from Scratch button below instead.
+
+                            Steps:
+                            1. Scroll down to "Generate from Scratch" section
+                            2. Set number of test cases
+                            3. Click Generate from Scratch
+
+                            Note: This generates without reference format, so quality may vary.
+                            """)
+                    else:
+                        st.error(f"Generation failed: {error_msg}")
 
             except Exception as e:
-                st.error(f"❌ Error: {str(e)}")
+                st.error(f"Error: {str(e)}")
                 st.exception(e)
 
         # Generate from scratch
         if generate_from_scratch:
             try:
                 from ai_test_generator import AITestGenerator
-                from chroma_storage import ChromaTestCaseStorage
 
                 ai_generator = AITestGenerator()
-                chroma_storage = ChromaTestCaseStorage()
 
-                with st.spinner("✨ Generating test cases from scratch..."):
-                    # Store story first
-                    chroma_storage.store_story(
-                        story_key=story['story_key'],
-                        summary=story['title'],
-                        description=f"Description:\n{story['description']}\n\nAcceptance Criteria:\n{story['acceptance_criteria']}",
-                        test_case_count=0,
-                        update_existing=True
-                    )
-
-                    # Generate without similar stories
+                with st.spinner("Generating test cases from scratch..."):
+                    # Generate without similar stories (no ChromaDB storage)
                     ai_result = ai_generator.generate_test_cases(
                         new_story=story,
                         similar_stories=[],  # Empty - no similar stories
@@ -1862,40 +2146,40 @@ def display_ai_test_generator_section():
                     st.session_state.ai_similar_stories = []
                     st.session_state.ai_generation_method = 'scratch'
 
-                    st.success(f"✅ Generated {len(generated_tests)} test cases from scratch!")
+                    st.success(f"Generated {len(generated_tests)} test cases from scratch!")
                     st.rerun()
                 else:
-                    st.error(f"❌ Generation failed: {ai_result.get('error')}")
+                    st.error(f"Generation failed: {ai_result.get('error')}")
 
             except Exception as e:
-                st.error(f"❌ Error: {str(e)}")
+                st.error(f"Error: {str(e)}")
                 st.exception(e)
 
     # Step 4: Display Generated Tests
     if 'ai_generated_tests' in st.session_state and st.session_state.ai_generated_tests:
         st.markdown("---")
-        st.subheader("📋 Step 4: Review and Approve Generated Tests")
+        st.subheader("Step 4: Review and Approve Generated Tests")
 
         # Show generation method info
         method = st.session_state.get('ai_generation_method', 'unknown')
         if method == 'similar':
-            st.info(f"🔍 Generated using {len(st.session_state.get('ai_similar_stories', []))} similar stories as reference")
+            st.info(f"Generated using {len(st.session_state.get('ai_similar_stories', []))} similar stories as reference")
 
             # Display similar stories
             if st.session_state.get('ai_similar_stories'):
-                with st.expander(f"📚 Similar Stories Used", expanded=False):
+                with st.expander(f"Similar Stories Used", expanded=False):
                     for idx, sim_story in enumerate(st.session_state.ai_similar_stories, 1):
                         similarity = sim_story.get('similarity_score', 0) * 100
                         st.markdown(f"{idx}. **{sim_story.get('story_key')}**: {sim_story.get('title', 'N/A')} (Similarity: {similarity:.1f}%)")
         else:
-            st.info("✨ Generated from scratch based on story details only")
-        st.markdown("### 📋 Generated Test Cases")
+            st.info("Generated from scratch based on story details only")
+        st.markdown("### Generated Test Cases")
 
         # Allow user to select/deselect test cases
         approved_tests = []
 
         for idx, test_case in enumerate(st.session_state.ai_generated_tests):
-            with st.expander(f"✨ {test_case['title']}", expanded=(idx == 0)):
+            with st.expander(f"{test_case['title']}", expanded=(idx == 0)):
                 col1, col2 = st.columns([3, 1])
 
                 with col1:
@@ -1920,50 +2204,87 @@ def display_ai_test_generator_section():
                     )
 
                     # Edit button
-                    if st.button("✏️ Edit", key=f"edit_{idx}"):
+                    if st.button("Edit", key=f"edit_{idx}"):
                         st.info("Edit functionality coming soon!")
 
                 if is_approved:
                     approved_tests.append(test_case)
 
-        # Store approved tests button
+        # Action buttons for approved tests
         st.markdown("---")
 
         col1, col2, col3 = st.columns([2, 1, 1])
 
         with col1:
-            st.info(f"📊 {len(approved_tests)} of {len(st.session_state.ai_generated_tests)} test cases approved")
+            st.info(f"{len(approved_tests)} of {len(st.session_state.ai_generated_tests)} test cases approved")
 
         with col2:
-            if st.button("🔄 Regenerate All"):
+            if st.button("Regenerate All", use_container_width=True):
                 del st.session_state.ai_generated_tests
                 st.rerun()
 
         with col3:
-            if st.button("💾 Store Approved Tests", type="primary", disabled=(len(approved_tests) == 0)):
+            # Download Excel button
+            if len(approved_tests) > 0:
+                # Generate Excel file
                 try:
-                    from ai_workflow import AITestGenerationWorkflow
-                    workflow = AITestGenerationWorkflow()
+                    from io import BytesIO
+                    from datetime import datetime
 
-                    with st.spinner("Storing test cases..."):
-                        result = workflow.store_approved_tests(
-                            story_key=st.session_state.ai_story['story_key'],
-                            approved_tests=approved_tests
-                        )
+                    rows = []
+                    rec_id = 1
+                    story_key = st.session_state.ai_story['story_key']
 
-                    st.success(f"✅ Successfully stored {result.get('test_cases_added', 0)} test cases in ChromaDB!")
-                    st.balloons()
+                    for tc_idx, test_case in enumerate(approved_tests, 1):
+                        test_title = test_case['title']
+                        test_key = test_case.get('key', f"{story_key}_AI_TC{tc_idx:03d}")
 
-                    # Clear session state
-                    del st.session_state.ai_generated_tests
-                    del st.session_state.ai_story
-                    del st.session_state.ai_similar_stories
+                        steps = test_case.get('steps', [])
 
-                    time.sleep(2)
-                    st.rerun()
+                        if steps:
+                            for step_idx, step in enumerate(steps, 1):
+                                rows.append({
+                                    'RecID': rec_id,
+                                    'Story ID': story_key,
+                                    'Test Case ID': test_key,
+                                    'Title': test_title if step_idx == 1 else '',
+                                    'Step #': step_idx,
+                                    'Action': step.get('Action', ''),
+                                    'Data': step.get('Data', ''),
+                                    'Expected Result': step.get('Expected Result', '')
+                                })
+                                rec_id += 1
 
+                        # Add blank row between test cases
+                        if tc_idx < len(approved_tests):
+                            rows.append({k: '' for k in ['RecID', 'Story ID', 'Test Case ID', 'Title', 'Step #', 'Action', 'Data', 'Expected Result']})
+                            rec_id += 1
+
+                    df = pd.DataFrame(rows)
+
+                    # Create Excel file in memory
+                    output = BytesIO()
+                    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                        df.to_excel(writer, sheet_name='Test Cases', index=False)
+                        worksheet = writer.sheets['Test Cases']
+                        for idx, col in enumerate(df.columns):
+                            max_length = max(df[col].astype(str).apply(len).max(), len(col)) + 2
+                            worksheet.column_dimensions[chr(65 + idx)].width = min(max_length, 80)
+
+                    excel_data = output.getvalue()
+
+                    st.download_button(
+                        label="Download Excel",
+                        data=excel_data,
+                        file_name=f"ai_test_cases_{story_key}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="secondary",
+                        use_container_width=True
+                    )
                 except Exception as e:
-                    st.error(f"❌ Error storing tests: {str(e)}")
+                    st.button("Download Excel", disabled=True, use_container_width=True, help=f"Error: {str(e)}")
+            else:
+                st.button("Download Excel", disabled=True, use_container_width=True)
 
 
 if __name__ == "__main__":
