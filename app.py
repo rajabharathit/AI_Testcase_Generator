@@ -1833,7 +1833,9 @@ def display_ai_test_generator_section():
                     'status': fields.get('status', {}).get('name', ''),
                     'priority': fields.get('priority', {}).get('name', ''),
                     'assignee': fields.get('assignee', {}).get('displayName', 'Unassigned') if fields.get('assignee') else 'Unassigned',
-                    'issue_type': fields.get('issuetype', {}).get('name', '')
+                    'issue_type': fields.get('issuetype', {}).get('name', ''),
+                    'labels': fields.get('labels', []),
+                    'components': fields.get('components', [])
                 }
 
                 # Extract description
@@ -1971,14 +1973,316 @@ def display_ai_test_generator_section():
                 st.write("No acceptance criteria available")
 
         st.markdown("---")
-        st.subheader("Step 3: Choose Generation Method")
+        st.subheader("Step 3: Find Similar Stories in Jira")
+
+        st.info("""
+        🤖 **AI-Powered Semantic Search**
+
+        This feature uses Azure OpenAI to understand the **meaning and functionality** of your story:
+        - Analyzes title, description, and acceptance criteria
+        - Compares semantically with ALL stories in the project
+        - Finds stories with similar functionality (not just matching keywords)
+        - Returns stories ranked by relevance
+        """)
+
+        col1, col2 = st.columns([2, 1])
+
+        with col1:
+            use_ai = st.checkbox(
+                "Use AI Semantic Search (Recommended)",
+                value=True,
+                help="Uses Azure OpenAI embeddings for intelligent similarity. Uncheck for simple text matching."
+            )
+
+        with col2:
+            num_similar_jira = st.number_input(
+                "Max Similar Stories",
+                min_value=1,
+                max_value=20,
+                value=10,
+                key="num_similar_jira"
+            )
+
+        if st.button("🔍 Find Similar Stories in Jira", type="primary", use_container_width=True):
+            with st.spinner("Searching Jira for similar stories..."):
+                try:
+                    # Get the story from session state
+                    if 'ai_fetched_story' not in st.session_state:
+                        st.error("Please fetch a story first!")
+                        st.stop()
+
+                    current_story = st.session_state.ai_fetched_story
+
+                    # Validate story_key exists
+                    if 'story_key' not in current_story:
+                        st.error(f"Story data is missing 'story_key'. Available keys: {list(current_story.keys())}")
+                        st.stop()
+
+                    # Use the JiraService from session state
+                    if 'jira_service' not in st.session_state:
+                        from jira_service import JiraService
+                        st.session_state.jira_service = JiraService()
+
+                    jira_service = st.session_state.jira_service
+                    similar_stories_jira = jira_service.find_similar_stories_in_jira(
+                        story_key=current_story['story_key'],
+                        max_results=num_similar_jira,
+                        use_ai_similarity=use_ai
+                    )
+
+                    st.session_state.jira_similar_stories = similar_stories_jira
+                    st.session_state.show_jira_similar = True
+
+                    # Show option to store in ChromaDB
+                    st.success(f"✅ Found {len(similar_stories_jira)} similar stories in Jira!")
+                    st.info("💾 You can now import these similar stories to ChromaDB below")
+                    st.rerun()
+
+                except KeyError as ke:
+                    st.error(f"Missing key in story data: {str(ke)}")
+                    st.error(f"Story data: {st.session_state.get('ai_fetched_story', {})}")
+                except Exception as e:
+                    st.error(f"Error finding similar stories: {str(e)}")
+                    import traceback
+                    st.exception(e)
+
+        # Display Jira similar stories if found
+        if st.session_state.get('show_jira_similar') and st.session_state.get('jira_similar_stories'):
+            st.markdown("---")
+            st.subheader("📊 Similar Stories Found in Jira")
+
+            similar_stories = st.session_state.jira_similar_stories
+
+            # Summary metrics
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("Total Found", len(similar_stories))
+            with col2:
+                avg_score = sum(s['match_score'] for s in similar_stories) / len(similar_stories) if similar_stories else 0
+                st.metric("Avg Match Score", f"{avg_score:.1%}")
+            with col3:
+                high_match = len([s for s in similar_stories if s['match_score'] > 0.5])
+                st.metric("High Match (>50%)", high_match)
+
+            # Display similar stories in a table
+            st.markdown("### Similar Stories:")
+
+            for idx, sim_story in enumerate(similar_stories, 1):
+                match_pct = sim_story['match_score'] * 100
+
+                # Color code based on match score
+                if match_pct >= 70:
+                    badge_color = "🟢"
+                elif match_pct >= 40:
+                    badge_color = "🟡"
+                else:
+                    badge_color = "🔴"
+
+                similarity_type = sim_story.get('similarity_type', 'Unknown')
+
+                with st.expander(f"{badge_color} {idx}. {sim_story['story_key']}: {sim_story['title']} (Match: {match_pct:.1f}%)", expanded=(idx <= 3)):
+                    # Show similarity type badge
+                    if similarity_type == 'AI Semantic':
+                        st.success(f"🤖 **{similarity_type}** - Similarity: {match_pct:.1f}%")
+                    else:
+                        st.info(f"📝 **{similarity_type}** - Similarity: {match_pct:.1f}%")
+
+                    col1, col2, col3 = st.columns(3)
+
+                    with col1:
+                        st.markdown(f"**Status:** {sim_story['status']}")
+                        st.markdown(f"**Priority:** {sim_story['priority']}")
+
+                    with col2:
+                        st.markdown(f"**Labels:** {', '.join(sim_story['labels']) if sim_story['labels'] else 'None'}")
+
+                    with col3:
+                        st.markdown(f"**Components:** {', '.join(sim_story['components']) if sim_story['components'] else 'None'}")
+
+                    st.markdown(f"**Created:** {sim_story['created'][:10] if sim_story['created'] else 'N/A'}")
+
+                    # Show description if available
+                    if sim_story.get('description'):
+                        with st.expander("📄 Description Preview", expanded=False):
+                            st.write(sim_story['description'])
+
+            # Add button to import similar stories to ChromaDB
+            st.markdown("---")
+            st.subheader("💾 Store Similar Stories to ChromaDB")
+
+            col1, col2 = st.columns([3, 1])
+
+            with col1:
+                st.info("""
+                **What will be stored:**
+                - ✅ Story details (title, description, acceptance criteria)
+                - ✅ Test cases (if the story has linked test cases in Xray)
+                - ✅ Test steps (all steps for each test case)
+
+                **Benefits:**
+                - Use as reference for AI test case generation
+                - Build your knowledge base
+                - Faster similarity searches
+                """)
+
+            with col2:
+                if st.button("💾 Store to ChromaDB", type="primary", use_container_width=True, key="store_similar_stories"):
+                    st.session_state.store_similar_triggered = True
+                    st.rerun()
+
+            # Handle storage process
+            if st.session_state.get('store_similar_triggered'):
+                st.markdown("---")
+                st.subheader("📊 Storing Similar Stories (with Test Cases) to ChromaDB...")
+
+                from chroma_storage import ChromaTestCaseStorage
+                from xray_client import XrayCloudClient
+
+                chroma = ChromaTestCaseStorage()
+                xray = XrayCloudClient()
+
+                # Progress tracking
+                total_stories = len(similar_stories)
+                progress_bar = st.progress(0)
+                status_text = st.empty()
+
+                import_results = {
+                    'success': 0,
+                    'failed': 0,
+                    'skipped': 0,
+                    'total_test_cases': 0,
+                    'details': []
+                }
+
+                for idx, sim_story in enumerate(similar_stories):
+                    story_key = sim_story['story_key']
+                    status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key}")
+                    progress_bar.progress((idx + 1) / total_stories)
+
+                    try:
+                        # Step 1: Try to get test cases for this story
+                        test_cases = []
+                        test_case_count = 0
+
+                        try:
+                            # Authenticate with Xray
+                            xray.authenticate()
+
+                            # Get tests linked to the story
+                            test_keys = xray.get_tests_for_story(story_key)
+
+                            if test_keys:
+                                status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key} - Fetching {len(test_keys)} test cases...")
+
+                                for test_key in test_keys:
+                                    try:
+                                        test_details = xray.get_test_details_with_steps(test_key)
+                                        test_cases.append({
+                                            'key': test_details['key'],
+                                            'title': test_details['title'],
+                                            'steps': test_details['steps']
+                                        })
+                                    except Exception as e:
+                                        print(f"Warning: Failed to fetch test {test_key}: {str(e)}")
+
+                                test_case_count = len(test_cases)
+
+                        except Exception as e:
+                            print(f"Warning: Could not fetch test cases for {story_key}: {str(e)}")
+
+                        # Step 2: Store the story
+                        result = chroma.store_story(
+                            story_key=story_key,
+                            summary=sim_story.get('title', ''),
+                            description=sim_story.get('description', ''),
+                            test_case_count=test_case_count,
+                            status=sim_story.get('status', 'Unknown'),
+                            priority=sim_story.get('priority', 'Unknown'),
+                            assignee='',
+                            labels=','.join(sim_story.get('labels', [])),
+                            components=','.join(sim_story.get('components', [])),
+                            similarity_score=sim_story.get('match_score', 0),
+                            update_existing=True
+                        )
+
+                        # Step 3: Store test cases if any
+                        if test_cases:
+                            status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key} - Storing {len(test_cases)} test cases...")
+
+                            for test_case in test_cases:
+                                try:
+                                    chroma.store_test_case_with_steps(
+                                        test_key=test_case['key'],
+                                        story_key=story_key,
+                                        summary=test_case['title'],
+                                        steps=test_case['steps'],
+                                        update_existing=True
+                                    )
+                                except Exception as e:
+                                    print(f"Warning: Failed to store test case {test_case['key']}: {str(e)}")
+
+                        import_results['success'] += 1
+                        import_results['total_test_cases'] += test_case_count
+                        import_results['details'].append({
+                            'story_key': story_key,
+                            'title': sim_story.get('title', '')[:50],
+                            'status': '✅ Stored',
+                            'test_cases': test_case_count,
+                            'similarity': f"{sim_story.get('match_score', 0) * 100:.1f}%"
+                        })
+
+                    except Exception as e:
+                        import_results['failed'] += 1
+                        import_results['details'].append({
+                            'story_key': story_key,
+                            'title': sim_story.get('title', '')[:50],
+                            'status': '❌ Failed',
+                            'test_cases': 0,
+                            'error': str(e)
+                        })
+
+                progress_bar.progress(1.0)
+                status_text.text("Storage complete!")
+
+                # Show summary
+                st.markdown("---")
+                st.subheader("📊 Storage Summary")
+
+                col1, col2, col3, col4 = st.columns(4)
+                with col1:
+                    st.metric("✅ Stored Stories", import_results['success'])
+                with col2:
+                    st.metric("❌ Failed", import_results['failed'])
+                with col3:
+                    st.metric("📋 Test Cases", import_results['total_test_cases'])
+                with col4:
+                    st.metric("📊 Total Stories", total_stories)
+
+                # Show detailed results
+                with st.expander("📄 Detailed Results", expanded=True):
+                    import pandas as pd
+                    df = pd.DataFrame(import_results['details'])
+                    st.dataframe(df, use_container_width=True, hide_index=True)
+
+                # Clear the trigger
+                st.session_state.store_similar_triggered = False
+
+                if import_results['total_test_cases'] > 0:
+                    st.success(f"✅ Successfully stored {import_results['success']} stories with {import_results['total_test_cases']} test cases to ChromaDB!")
+                    st.info("💡 View them in 'ChromaDB Viewer' → Stories, Test Cases, and Steps tabs")
+                else:
+                    st.success(f"✅ Successfully stored {import_results['success']} stories to ChromaDB!")
+                    st.info("💡 Note: No test cases found for these stories. View stories in 'ChromaDB Viewer' → Stories tab")
+
+        st.markdown("---")
+        st.subheader("Step 4: Choose Generation Method")
 
         col1, col2 = st.columns(2)
 
         with col1:
             st.markdown("### Method 1: Based on Similar Stories")
             st.markdown("""
-            - AI will find similar stories in database
+            - AI will find similar stories in ChromaDB
             - Generate tests based on existing test case formats
             - Best for: Stories similar to existing ones
             - Quality: High (learns from examples)
@@ -2155,10 +2459,10 @@ def display_ai_test_generator_section():
                 st.error(f"Error: {str(e)}")
                 st.exception(e)
 
-    # Step 4: Display Generated Tests
+    # Step 5: Display Generated Tests
     if 'ai_generated_tests' in st.session_state and st.session_state.ai_generated_tests:
         st.markdown("---")
-        st.subheader("Step 4: Review and Approve Generated Tests")
+        st.subheader("Step 5: Review and Approve Generated Tests")
 
         # Show generation method info
         method = st.session_state.get('ai_generation_method', 'unknown')
@@ -2179,20 +2483,123 @@ def display_ai_test_generator_section():
         approved_tests = []
 
         for idx, test_case in enumerate(st.session_state.ai_generated_tests):
-            with st.expander(f"{test_case['title']}", expanded=(idx == 0)):
+            # Check if this test case is in edit mode
+            edit_mode_key = f"edit_mode_{idx}"
+            if edit_mode_key not in st.session_state:
+                st.session_state[edit_mode_key] = False
+
+            with st.expander(f"{test_case['title']}", expanded=(idx == 0 or st.session_state[edit_mode_key])):
                 col1, col2 = st.columns([3, 1])
 
                 with col1:
-                    # Display steps
-                    st.markdown("**Test Steps:**")
+                    # Edit mode
+                    if st.session_state[edit_mode_key]:
+                        st.markdown("### ✏️ Editing Test Case")
 
-                    steps_df = pd.DataFrame(test_case['steps'])
-                    if not steps_df.empty:
-                        st.dataframe(
-                            steps_df,
-                            use_container_width=True,
-                            hide_index=True
+                        # Editable title
+                        edited_title = st.text_input(
+                            "Test Case Title",
+                            value=test_case['title'],
+                            key=f"edit_title_{idx}"
                         )
+
+                        st.markdown("**Test Steps:**")
+
+                        # Editable steps
+                        edited_steps = []
+                        steps = test_case.get('steps', [])
+
+                        for step_idx, step in enumerate(steps):
+                            st.markdown(f"**Step {step_idx + 1}:**")
+                            step_col1, step_col2 = st.columns([1, 1])
+
+                            with step_col1:
+                                action = st.text_area(
+                                    "Action",
+                                    value=step.get('Action', ''),
+                                    key=f"edit_action_{idx}_{step_idx}",
+                                    height=80
+                                )
+                                data = st.text_input(
+                                    "Data",
+                                    value=step.get('Data', ''),
+                                    key=f"edit_data_{idx}_{step_idx}"
+                                )
+
+                            with step_col2:
+                                expected = st.text_area(
+                                    "Expected Result",
+                                    value=step.get('Expected Result', ''),
+                                    key=f"edit_expected_{idx}_{step_idx}",
+                                    height=80
+                                )
+
+                            edited_steps.append({
+                                'Step': step_idx + 1,
+                                'Action': action,
+                                'Data': data,
+                                'Expected Result': expected
+                            })
+
+                            st.markdown("---")
+
+                        # Save and Cancel buttons
+                        save_col1, save_col2 = st.columns(2)
+
+                        # Initialize confirmation state
+                        confirm_key = f"confirm_save_{idx}"
+                        if confirm_key not in st.session_state:
+                            st.session_state[confirm_key] = False
+
+                        with save_col1:
+                            if st.button("💾 Save Changes", key=f"save_{idx}", use_container_width=True, type="primary"):
+                                st.session_state[confirm_key] = True
+                                st.rerun()
+
+                        with save_col2:
+                            if st.button("❌ Cancel", key=f"cancel_{idx}", use_container_width=True):
+                                st.session_state[edit_mode_key] = False
+                                st.session_state[confirm_key] = False
+                                st.rerun()
+
+                        # Show confirmation dialog
+                        if st.session_state[confirm_key]:
+                            st.markdown("---")
+                            st.warning("⚠️ **Confirm Save**")
+                            st.info("Are you sure you want to save the changes to this test case?")
+
+                            conf_col1, conf_col2, conf_col3 = st.columns([1, 1, 2])
+
+                            with conf_col1:
+                                if st.button("✅ Yes, Save", key=f"confirm_yes_{idx}", use_container_width=True, type="primary"):
+                                    # Update the test case in session state
+                                    st.session_state.ai_generated_tests[idx]['title'] = edited_title
+                                    st.session_state.ai_generated_tests[idx]['steps'] = edited_steps
+                                    st.session_state[edit_mode_key] = False
+                                    st.session_state[confirm_key] = False
+
+                                    # Show success message using toast
+                                    st.toast("✅ Test case saved successfully!", icon="✅")
+                                    st.success("✅ Changes saved successfully!")
+                                    time.sleep(1)
+                                    st.rerun()
+
+                            with conf_col2:
+                                if st.button("❌ No, Cancel", key=f"confirm_no_{idx}", use_container_width=True):
+                                    st.session_state[confirm_key] = False
+                                    st.rerun()
+
+                    # Display mode
+                    else:
+                        st.markdown("**Test Steps:**")
+
+                        steps_df = pd.DataFrame(test_case['steps'])
+                        if not steps_df.empty:
+                            st.dataframe(
+                                steps_df,
+                                use_container_width=True,
+                                hide_index=True
+                            )
 
                 with col2:
                     # Approval checkbox
@@ -2200,14 +2607,16 @@ def display_ai_test_generator_section():
                         "Approve",
                         value=True,
                         key=f"approve_{idx}",
-                        help="Select to include this test case"
+                        help="Select to include this test case",
+                        disabled=st.session_state[edit_mode_key]
                     )
 
                     # Edit button
-                    if st.button("Edit", key=f"edit_{idx}"):
-                        st.info("Edit functionality coming soon!")
+                    if st.button("✏️ Edit", key=f"edit_btn_{idx}", disabled=st.session_state[edit_mode_key], use_container_width=True):
+                        st.session_state[edit_mode_key] = True
+                        st.rerun()
 
-                if is_approved:
+                if is_approved and not st.session_state[edit_mode_key]:
                     approved_tests.append(test_case)
 
         # Action buttons for approved tests

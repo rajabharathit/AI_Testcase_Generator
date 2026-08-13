@@ -18,12 +18,12 @@ class AITestGenerator:
         try:
             self.client = AzureOpenAI(
                 azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-                api_key=os.getenv("AZURE_OPENAI_KEY"),
+                api_key=os.getenv("AZURE_OPENAI_API_KEY"),
                 api_version=os.getenv("AZURE_OPENAI_API_VERSION"),
                 timeout=60.0,
                 max_retries=2
             )
-            self.deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4")
+            self.deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT_NAME", "gpt-4")
         except Exception as e:
             print(f"Error initializing Azure OpenAI client: {e}")
             raise

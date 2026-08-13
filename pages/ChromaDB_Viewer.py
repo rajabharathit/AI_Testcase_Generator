@@ -131,8 +131,26 @@ try:
             print("\n📚 Stories Tab Accessed", flush=True)
             st.session_state.stories_tab_logged = True
 
+        # Add delete story function
+        if 'delete_story_key' in st.session_state and st.session_state.delete_story_key:
+            try:
+                story_key = st.session_state.delete_story_key
+                storage.stories.delete(ids=[story_key])
+                st.success(f"✅ Deleted story: {story_key}")
+                print(f"🗑️ Deleted story: {story_key}", flush=True)
+                st.session_state.delete_story_key = None
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error deleting story: {e}")
+                st.session_state.delete_story_key = None
+
         st.markdown("---")
-        st.subheader("📚 All Stories")
+
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            st.subheader("📚 All Stories")
+        with col2:
+            st.write("")  # Spacing
 
         all_stories = storage.get_all_stories()
         print(f"   Retrieved {len(all_stories)} stories from ChromaDB", flush=True)
@@ -191,21 +209,29 @@ try:
 
             st.caption(f"Showing all {len(all_stories)} stories")
 
-            # Display stories table
-            st.dataframe(
-                df_display,
-                width='stretch',
-                height=600,
-                hide_index=True,
-                column_config={
-                    "Story Key": st.column_config.TextColumn("Story Key", width="small"),
-                    "Title": st.column_config.TextColumn("Title", width="medium"),
-                    "Description": st.column_config.TextColumn("Description", width="large"),
-                    "Acceptance Criteria": st.column_config.TextColumn("Acceptance Criteria", width="large"),
-                    "Test Cases": st.column_config.TextColumn("Test Cases", width="small"),
-                    "Has Test Cases?": st.column_config.TextColumn("Has Test Cases?", width="small")
-                }
-            )
+            # Display stories with individual delete buttons
+            for idx, story in enumerate(all_stories):
+                with st.expander(f"📖 {story['story_key']}: {story.get('title', 'N/A')[:80]}", expanded=False):
+                    col1, col2 = st.columns([4, 1])
+
+                    with col1:
+                        st.markdown(f"**Story Key:** {story['story_key']}")
+                        st.markdown(f"**Title:** {story.get('title', 'N/A')}")
+                        st.markdown(f"**Test Cases:** {story.get('test_case_count', 0)}")
+                        st.markdown(f"**Has Test Cases:** {'Yes' if int(story.get('test_case_count', 0)) > 0 else 'No'}")
+
+                        if story.get('description'):
+                            with st.expander("📄 Description", expanded=False):
+                                st.write(story['description'])
+
+                        if story.get('acceptance_criteria'):
+                            with st.expander("✅ Acceptance Criteria", expanded=False):
+                                st.write(story['acceptance_criteria'])
+
+                    with col2:
+                        if st.button("🗑️ Delete", key=f"delete_story_{idx}", type="secondary", use_container_width=True):
+                            st.session_state.delete_story_key = story['story_key']
+                            st.rerun()
         else:
             st.info("No stories stored in ChromaDB yet.")
 
@@ -215,6 +241,19 @@ try:
         if 'test_cases_tab_logged' not in st.session_state:
             print("\n📋 Test Cases Tab Accessed", flush=True)
             st.session_state.test_cases_tab_logged = True
+
+        # Add delete test case function
+        if 'delete_test_key' in st.session_state and st.session_state.delete_test_key:
+            try:
+                test_key = st.session_state.delete_test_key
+                storage.test_cases.delete(ids=[test_key])
+                st.success(f"✅ Deleted test case: {test_key}")
+                print(f"🗑️ Deleted test case: {test_key}", flush=True)
+                st.session_state.delete_test_key = None
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error deleting test case: {e}")
+                st.session_state.delete_test_key = None
 
         st.markdown("---")
         st.subheader("📋 All Test Cases")
@@ -315,29 +354,30 @@ try:
 
             st.caption(f"Showing all {len(all_test_cases)} test cases")
 
-            # Display test cases table with dynamic column config
-            column_config = {}
-            for col in df_display.columns:
-                if col in ['Test ID', 'Test Key']:
-                    column_config[col] = st.column_config.TextColumn(col, width="medium")
-                elif col == 'Story Key':
-                    column_config[col] = st.column_config.TextColumn(col, width="small")
-                elif col == 'Title':
-                    column_config[col] = st.column_config.TextColumn(col, width="medium")
-                elif col == 'Summary':
-                    column_config[col] = st.column_config.TextColumn(col, width="medium")
-                elif col == 'Test Steps':
-                    column_config[col] = st.column_config.TextColumn(col, width="large")
-                elif col == 'Step Count':
-                    column_config[col] = st.column_config.TextColumn(col, width="small")
+            # Display test cases with individual delete buttons
+            for idx, test_case in enumerate(all_test_cases):
+                test_key = test_case.get('test_case_key') or test_case.get('test_key') or test_case.get('id', f'test_{idx}')
+                test_title = test_case.get('title') or test_case.get('summary', 'N/A')
 
-            st.dataframe(
-                df_display,
-                width='stretch',
-                height=600,
-                hide_index=True,
-                column_config=column_config
-            )
+                with st.expander(f"📋 {test_key}: {test_title[:80]}", expanded=False):
+                    col1, col2 = st.columns([4, 1])
+
+                    with col1:
+                        st.markdown(f"**Test Key:** {test_key}")
+                        st.markdown(f"**Story Key:** {test_case.get('story_key', 'N/A')}")
+                        st.markdown(f"**Title:** {test_title}")
+                        st.markdown(f"**Step Count:** {test_case.get('step_count', 0)}")
+
+                        if test_case.get('steps_string'):
+                            with st.expander("📝 Test Steps", expanded=False):
+                                st.write(test_case['steps_string'])
+
+                    with col2:
+                        if st.button("🗑️ Delete", key=f"delete_test_{idx}", type="secondary", use_container_width=True):
+                            st.session_state.delete_test_key = test_key
+                            st.rerun()
+
+
         else:
             st.info("No test cases stored in ChromaDB yet.")
 

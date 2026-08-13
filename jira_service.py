@@ -211,6 +211,313 @@ class JiraService:
                 error_detail = e.response.text
             raise Exception(f"JQL Search failed: {e}. Details: {error_detail}")
 
+    def find_similar_stories_in_jira(self, story_key: str, max_results: int = 10, use_ai_similarity: bool = True) -> List[Dict]:
+        """
+        Find similar stories in Jira based on semantic content similarity using AI embeddings
+
+        Args:
+            story_key: The story key to find similar stories for
+            max_results: Maximum number of similar stories to return
+            use_ai_similarity: Use AI embeddings for semantic similarity (default: True)
+
+        Returns:
+            List of similar stories with basic information and similarity scores
+        """
+        try:
+            print(f"[DEBUG] Finding similar stories for: {story_key}")
+
+            # Validate input
+            if not story_key or not isinstance(story_key, str):
+                raise ValueError(f"Invalid story_key: {story_key}")
+
+            # First, get the current story details
+            print(f"[DEBUG] Fetching story from Jira...")
+            story_data = self.get_issue(story_key)
+
+            if not story_data:
+                raise Exception(f"Could not fetch story {story_key} from Jira")
+
+            fields = story_data.get('fields', {})
+
+            if not fields:
+                raise Exception(f"No fields found in story data for {story_key}")
+
+            # Extract story content for semantic comparison
+            story_title = fields.get('summary', '')
+            story_description = self._extract_text_from_adf(fields.get('description', ''))
+
+            # Try to get acceptance criteria from common custom fields
+            story_ac = ''
+            for ac_field in ['customfield_10091', 'customfield_10092', 'customfield_10093']:
+                if ac_field in fields and fields[ac_field]:
+                    story_ac = self._extract_text_from_adf(fields[ac_field])
+                    if story_ac:
+                        break
+
+            # Combine all content for semantic understanding
+            current_story_content = f"Title: {story_title}\n\nDescription: {story_description}\n\nAcceptance Criteria: {story_ac}"
+
+            print(f"[DEBUG] Current story content length: {len(current_story_content)} characters")
+
+            # Get project and issue type for filtering
+            project_key = story_key.split('-')[0]
+            issue_type = fields.get('issuetype', {}).get('name', 'Story')
+
+            # Build JQL to get all stories from the same project (broad search)
+            jql = f'project = {project_key} AND type = "{issue_type}" AND key != {story_key} ORDER BY created DESC'
+
+            print(f"[DEBUG] Fetching candidate stories from project {project_key}...")
+
+            # Fetch candidate stories (limit to reasonable number for AI comparison)
+            search_result = self.search_issues(
+                jql=jql,
+                max_results=min(100, max_results * 10),  # Fetch more candidates for AI filtering
+                fields=['summary', 'description', 'status', 'priority', 'labels', 'components', 'created', 'updated',
+                       'customfield_10091', 'customfield_10092', 'customfield_10093']
+            )
+
+            candidate_stories = search_result.get('issues', [])
+            print(f"[DEBUG] Found {len(candidate_stories)} candidate stories")
+
+            if not candidate_stories:
+                print(f"[WARNING] No candidate stories found in project {project_key}")
+                return []
+
+            # Calculate semantic similarity for each candidate
+            if use_ai_similarity:
+                similar_stories = self._calculate_ai_similarity(
+                    current_story_content,
+                    candidate_stories,
+                    max_results
+                )
+            else:
+                # Fallback to simple text matching
+                similar_stories = self._calculate_text_similarity(
+                    current_story_content,
+                    candidate_stories,
+                    max_results
+                )
+
+            print(f"[DEBUG] Successfully found {len(similar_stories)} similar stories")
+
+            return similar_stories
+
+        except Exception as e:
+            print(f"[ERROR] Exception in find_similar_stories_in_jira: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            raise Exception(f"Error finding similar stories: {str(e)}")
+
+    def _extract_text_from_adf(self, adf_content) -> str:
+        """Extract plain text from Atlassian Document Format"""
+        if not adf_content:
+            return ''
+
+        if isinstance(adf_content, str):
+            return adf_content
+
+        if not isinstance(adf_content, dict):
+            return str(adf_content)
+
+        text_parts = []
+
+        def extract_text(node):
+            if isinstance(node, dict):
+                if node.get('type') == 'text':
+                    text_parts.append(node.get('text', ''))
+                elif 'content' in node:
+                    for child in node['content']:
+                        extract_text(child)
+            elif isinstance(node, list):
+                for item in node:
+                    extract_text(item)
+
+        extract_text(adf_content)
+        return ' '.join(text_parts)
+
+    def _calculate_ai_similarity(self, current_story_content: str, candidate_stories: List[Dict], max_results: int) -> List[Dict]:
+        """Calculate semantic similarity using Azure OpenAI embeddings"""
+        try:
+            from openai import AzureOpenAI
+            import os
+            import numpy as np
+
+            print(f"[DEBUG] Initializing Azure OpenAI for embeddings...")
+
+            # Initialize Azure OpenAI client
+            client = AzureOpenAI(
+                azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
+                api_key=os.getenv("AZURE_OPENAI_API_KEY"),
+                api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-02-01")
+            )
+
+            # Get embedding for current story
+            print(f"[DEBUG] Getting embedding for current story...")
+            current_embedding = client.embeddings.create(
+                input=current_story_content,
+                model="text-embedding-ada-002"  # Standard embedding model
+            ).data[0].embedding
+
+            # Calculate similarity for each candidate
+            similar_stories = []
+
+            for idx, issue in enumerate(candidate_stories):
+                if idx % 10 == 0:
+                    print(f"[DEBUG] Processing candidate {idx + 1}/{len(candidate_stories)}...")
+
+                issue_fields = issue.get('fields', {})
+
+                # Extract candidate story content
+                candidate_title = issue_fields.get('summary', '')
+                candidate_desc = self._extract_text_from_adf(issue_fields.get('description', ''))
+
+                candidate_ac = ''
+                for ac_field in ['customfield_10091', 'customfield_10092', 'customfield_10093']:
+                    if ac_field in issue_fields and issue_fields[ac_field]:
+                        candidate_ac = self._extract_text_from_adf(issue_fields[ac_field])
+                        if candidate_ac:
+                            break
+
+                candidate_content = f"Title: {candidate_title}\n\nDescription: {candidate_desc}\n\nAcceptance Criteria: {candidate_ac}"
+
+                # Skip if no meaningful content
+                if len(candidate_content.strip()) < 20:
+                    continue
+
+                # Get embedding for candidate story
+                candidate_embedding = client.embeddings.create(
+                    input=candidate_content,
+                    model="text-embedding-ada-002"
+                ).data[0].embedding
+
+                # Calculate cosine similarity
+                similarity_score = np.dot(current_embedding, candidate_embedding) / (
+                    np.linalg.norm(current_embedding) * np.linalg.norm(candidate_embedding)
+                )
+
+                similar_stories.append({
+                    'story_key': issue.get('key'),
+                    'title': candidate_title,
+                    'description': candidate_desc[:200] + '...' if len(candidate_desc) > 200 else candidate_desc,
+                    'status': issue_fields.get('status', {}).get('name', 'Unknown'),
+                    'priority': issue_fields.get('priority', {}).get('name', 'Unknown'),
+                    'labels': issue_fields.get('labels', []),
+                    'components': [c.get('name') for c in issue_fields.get('components', [])],
+                    'created': issue_fields.get('created', ''),
+                    'updated': issue_fields.get('updated', ''),
+                    'match_score': float(similarity_score),
+                    'similarity_type': 'AI Semantic'
+                })
+
+            # Sort by similarity score and return top results
+            similar_stories.sort(key=lambda x: x['match_score'], reverse=True)
+
+            top_score = similar_stories[0]['match_score'] if similar_stories else 0
+            print(f"[DEBUG] AI similarity calculation complete. Top score: {top_score:.3f}")
+
+            return similar_stories[:max_results]
+
+        except Exception as e:
+            print(f"[WARNING] AI similarity failed: {str(e)}. Falling back to text similarity.")
+            return self._calculate_text_similarity(current_story_content, candidate_stories, max_results)
+
+    def _calculate_text_similarity(self, current_story_content: str, candidate_stories: List[Dict], max_results: int) -> List[Dict]:
+        """Fallback: Calculate simple text-based similarity using keyword matching"""
+        from collections import Counter
+        import re
+
+        print(f"[DEBUG] Using text-based similarity (fallback)...")
+
+        # Extract keywords from current story
+        current_words = re.findall(r'\b\w+\b', current_story_content.lower())
+        current_words = [w for w in current_words if len(w) > 3]  # Filter short words
+        current_counter = Counter(current_words)
+
+        similar_stories = []
+
+        for issue in candidate_stories:
+            issue_fields = issue.get('fields', {})
+
+            # Extract candidate story content
+            candidate_title = issue_fields.get('summary', '')
+            candidate_desc = self._extract_text_from_adf(issue_fields.get('description', ''))
+
+            candidate_content = f"{candidate_title} {candidate_desc}"
+            candidate_words = re.findall(r'\b\w+\b', candidate_content.lower())
+            candidate_words = [w for w in candidate_words if len(w) > 3]
+            candidate_counter = Counter(candidate_words)
+
+            # Calculate Jaccard similarity
+            common_words = set(current_counter.keys()) & set(candidate_counter.keys())
+            all_words = set(current_counter.keys()) | set(candidate_counter.keys())
+
+            similarity_score = len(common_words) / len(all_words) if all_words else 0
+
+            similar_stories.append({
+                'story_key': issue.get('key'),
+                'title': candidate_title,
+                'description': candidate_desc[:200] + '...' if len(candidate_desc) > 200 else candidate_desc,
+                'status': issue_fields.get('status', {}).get('name', 'Unknown'),
+                'priority': issue_fields.get('priority', {}).get('name', 'Unknown'),
+                'labels': issue_fields.get('labels', []),
+                'components': [c.get('name') for c in issue_fields.get('components', [])],
+                'created': issue_fields.get('created', ''),
+                'updated': issue_fields.get('updated', ''),
+                'match_score': similarity_score,
+                'similarity_type': 'Text Matching'
+            })
+
+        # Sort by similarity score and return top results
+        similar_stories.sort(key=lambda x: x['match_score'], reverse=True)
+
+        return similar_stories[:max_results]
+
+    def _calculate_match_score(self, original_fields: Dict, candidate_fields: Dict) -> float:
+        """
+        Calculate a match score between original story and candidate
+
+        Args:
+            original_fields: Original story fields from Jira API
+            candidate_fields: Candidate story fields from Jira API
+
+        Returns:
+            Match score (0-1)
+        """
+        score = 0.0
+        total_weight = 0.0
+
+        # Label matching (weight: 0.5)
+        original_labels = set(original_fields.get('labels', []))
+        candidate_labels = set(candidate_fields.get('labels', []))
+        if original_labels or candidate_labels:
+            label_overlap = len(original_labels & candidate_labels)
+            label_total = len(original_labels | candidate_labels)
+            if label_total > 0:
+                score += (label_overlap / label_total) * 0.5
+            total_weight += 0.5
+
+        # Component matching (weight: 0.3)
+        original_comps = set([c.get('name') for c in original_fields.get('components', [])])
+        candidate_comps = set([c.get('name') for c in candidate_fields.get('components', [])])
+        if original_comps or candidate_comps:
+            comp_overlap = len(original_comps & candidate_comps)
+            comp_total = len(original_comps | candidate_comps)
+            if comp_total > 0:
+                score += (comp_overlap / comp_total) * 0.3
+            total_weight += 0.3
+
+        # Same priority (weight: 0.2)
+        original_priority = original_fields.get('priority', {}).get('name') if original_fields.get('priority') else None
+        candidate_priority = candidate_fields.get('priority', {}).get('name') if candidate_fields.get('priority') else None
+        if original_priority and candidate_priority and original_priority == candidate_priority:
+            score += 0.2
+        total_weight += 0.2
+
+        # Normalize score
+        if total_weight > 0:
+            return score / total_weight
+        return 0.0
+
     def get_all_sprints(self, board_id: int, state: str = None, start_at: int = 0,
                         max_results: int = 50) -> Dict:
         """
