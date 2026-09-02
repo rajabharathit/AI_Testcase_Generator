@@ -1771,10 +1771,6 @@ def main():
     with tab7:
         display_search_section(st.session_state.jira_service)
 
-    # Footer
-    st.markdown("---")
-    st.caption("Jira Test Case Generator | Powered by Streamlit")
-
 
 def display_ai_test_generator_section():
     """Display AI Test Case Generator section"""

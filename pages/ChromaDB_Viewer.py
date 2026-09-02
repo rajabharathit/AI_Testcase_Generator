@@ -46,12 +46,12 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("📊 ChromaDB Viewer - 3-Collection Architecture")
+st.title("ChromaDB Viewer - 3-Collection Architecture")
 st.markdown("View Stories, Test Cases, and Test Steps stored in ChromaDB")
 
 # Console log for page access
 print("="*80, flush=True)
-print("📊 ChromaDB Viewer Page Opened", flush=True)
+print("ChromaDB Viewer Page Opened", flush=True)
 print("="*80, flush=True)
 
 try:
@@ -63,12 +63,12 @@ try:
     from chroma_storage import ChromaTestCaseStorage
 
     storage = ChromaTestCaseStorage()
-    print("✓ ChromaDB storage initialized", flush=True)
+    print("ChromaDB storage initialized", flush=True)
 
     # Get statistics with error handling
     try:
         stats = storage.get_statistics()
-        print(f"📊 Statistics: {stats['total_stories']} Stories, {stats['total_test_cases']} Test Cases, {stats['total_test_steps']} Test Steps", flush=True)
+        print(f"Statistics: {stats['total_stories']} Stories, {stats['total_test_cases']} Test Cases, {stats['total_test_steps']} Test Steps", flush=True)
     except Exception as e:
         st.error(f"Error getting statistics: {e}")
         stats = {
@@ -82,53 +82,53 @@ try:
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        st.metric("📚 Total Stories", stats.get('total_stories', 0))
+        st.metric("Total Stories", stats.get('total_stories', 0))
 
     with col2:
-        st.metric("📋 Total Test Cases", stats.get('total_test_cases', 0))
+        st.metric("Total Test Cases", stats.get('total_test_cases', 0))
 
     with col3:
-        st.metric("📝 Total Test Steps", stats.get('total_test_steps', 0))
+        st.metric("Total Test Steps", stats.get('total_test_steps', 0))
 
     # Add Clear ChromaDB button with modal dialog
-    @st.dialog("⚠️ Delete All Data from ChromaDB?")
+    @st.dialog("Delete All Data from ChromaDB?")
     def confirm_delete():
-        print("\n⚠️  Delete All Data Dialog Opened", flush=True)
+        print("\nDelete All Data Dialog Opened", flush=True)
         st.write("Are you sure you want to delete all Stories, Test Cases, and Test Steps from ChromaDB?")
         st.write("**This action cannot be undone!**")
 
         col1, col2 = st.columns(2)
 
         with col1:
-            if st.button("✅ Yes, Delete All", type="primary", width='stretch'):
+            if st.button("Yes, Delete All", type="primary", width='stretch'):
                 print("="*80, flush=True)
-                print("🗑️  User Confirmed: DELETE ALL DATA", flush=True)
+                print("User Confirmed: DELETE ALL DATA", flush=True)
                 print("="*80, flush=True)
                 storage.clear_all_collections()
-                print("✅ All ChromaDB collections cleared successfully", flush=True)
+                print("All ChromaDB collections cleared successfully", flush=True)
                 print("="*80, flush=True)
-                st.success(f"✅ Deleted all data from all collections!")
+                st.success(f"Deleted all data from all collections!")
                 st.rerun()
 
         with col2:
-            if st.button("❌ Cancel", type="secondary", width='stretch'):
-                print("ℹ️  User Cancelled: Delete operation cancelled", flush=True)
+            if st.button("Cancel", type="secondary", width='stretch'):
+                print("User Cancelled: Delete operation cancelled", flush=True)
                 print("="*80, flush=True)
                 st.rerun()
 
     # Show button to trigger dialog
-    if st.button("🗑️ Clear All ChromaDB Data", type="secondary"):
-        print("\n🗑️'Clear All ChromaDB Data' button clicked", flush=True)
+    if st.button("Clear All ChromaDB Data", type="secondary"):
+        print("\n'Clear All ChromaDB Data' button clicked", flush=True)
         confirm_delete()
 
     # Create tabs for 3 collections
-    tab1, tab2, tab3 = st.tabs(["📚 Stories", "📋 Test Cases", "📝 Test Steps"])
+    tab1, tab2, tab3 = st.tabs(["Stories", "Test Cases", "Test Steps"])
 
     # ==================== TAB 1: STORIES ====================
     with tab1:
         # Log tab access only once per session
         if 'stories_tab_logged' not in st.session_state:
-            print("\n📚 Stories Tab Accessed", flush=True)
+            print("\nStories Tab Accessed", flush=True)
             st.session_state.stories_tab_logged = True
 
         # Add delete story function
@@ -136,8 +136,8 @@ try:
             try:
                 story_key = st.session_state.delete_story_key
                 storage.stories.delete(ids=[story_key])
-                st.success(f"✅ Deleted story: {story_key}")
-                print(f"🗑️ Deleted story: {story_key}", flush=True)
+                st.success(f"Deleted story: {story_key}")
+                print(f"Deleted story: {story_key}", flush=True)
                 st.session_state.delete_story_key = None
                 st.rerun()
             except Exception as e:
@@ -148,7 +148,7 @@ try:
 
         col1, col2 = st.columns([3, 1])
         with col1:
-            st.subheader("📚 All Stories")
+            st.subheader("All Stories")
         with col2:
             st.write("")  # Spacing
 
@@ -199,19 +199,19 @@ try:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 if st.download_button(
-                    label="📥 CSV",
+                    label="CSV",
                     data=csv,
                     file_name="chromadb_stories.csv",
                     mime="text/csv",
                     width='stretch'
                 ):
-                    print(f"📥 CSV Download: chromadb_stories.csv ({len(all_stories)} stories)", flush=True)
+                    print(f"CSV Download: chromadb_stories.csv ({len(all_stories)} stories)", flush=True)
 
             st.caption(f"Showing all {len(all_stories)} stories")
 
             # Display stories with individual delete buttons
             for idx, story in enumerate(all_stories):
-                with st.expander(f"📖 {story['story_key']}: {story.get('title', 'N/A')[:80]}", expanded=False):
+                with st.expander(f"{story['story_key']}: {story.get('title', 'N/A')[:80]}", expanded=False):
                     col1, col2 = st.columns([4, 1])
 
                     with col1:
@@ -221,15 +221,15 @@ try:
                         st.markdown(f"**Has Test Cases:** {'Yes' if int(story.get('test_case_count', 0)) > 0 else 'No'}")
 
                         if story.get('description'):
-                            with st.expander("📄 Description", expanded=False):
+                            with st.expander("Description", expanded=False):
                                 st.write(story['description'])
 
                         if story.get('acceptance_criteria'):
-                            with st.expander("✅ Acceptance Criteria", expanded=False):
+                            with st.expander("Acceptance Criteria", expanded=False):
                                 st.write(story['acceptance_criteria'])
 
                     with col2:
-                        if st.button("🗑️ Delete", key=f"delete_story_{idx}", type="secondary", use_container_width=True):
+                        if st.button("Delete", key=f"delete_story_{idx}", type="secondary", use_container_width=True):
                             st.session_state.delete_story_key = story['story_key']
                             st.rerun()
         else:
@@ -239,7 +239,7 @@ try:
     with tab2:
         # Log tab access only once per session
         if 'test_cases_tab_logged' not in st.session_state:
-            print("\n📋 Test Cases Tab Accessed", flush=True)
+            print("\nTest Cases Tab Accessed", flush=True)
             st.session_state.test_cases_tab_logged = True
 
         # Add delete test case function
@@ -247,8 +247,8 @@ try:
             try:
                 test_key = st.session_state.delete_test_key
                 storage.test_cases.delete(ids=[test_key])
-                st.success(f"✅ Deleted test case: {test_key}")
-                print(f"🗑️ Deleted test case: {test_key}", flush=True)
+                st.success(f"Deleted test case: {test_key}")
+                print(f"Deleted test case: {test_key}", flush=True)
                 st.session_state.delete_test_key = None
                 st.rerun()
             except Exception as e:
@@ -256,7 +256,7 @@ try:
                 st.session_state.delete_test_key = None
 
         st.markdown("---")
-        st.subheader("📋 All Test Cases")
+        st.subheader("All Test Cases")
 
         all_test_cases = storage.get_all_test_cases_new()
         print(f"   Retrieved {len(all_test_cases)} test cases from ChromaDB", flush=True)
@@ -344,13 +344,13 @@ try:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 if st.download_button(
-                    label="📥 CSV",
+                    label="CSV",
                     data=csv,
                     file_name="chromadb_test_cases.csv",
                     mime="text/csv",
                     width='stretch'
                 ):
-                    print(f"📥 CSV Download: chromadb_test_cases.csv ({len(all_test_cases)} test cases)", flush=True)
+                    print(f"CSV Download: chromadb_test_cases.csv ({len(all_test_cases)} test cases)", flush=True)
 
             st.caption(f"Showing all {len(all_test_cases)} test cases")
 
@@ -359,7 +359,7 @@ try:
                 test_key = test_case.get('test_case_key') or test_case.get('test_key') or test_case.get('id', f'test_{idx}')
                 test_title = test_case.get('title') or test_case.get('summary', 'N/A')
 
-                with st.expander(f"📋 {test_key}: {test_title[:80]}", expanded=False):
+                with st.expander(f"{test_key}: {test_title[:80]}", expanded=False):
                     col1, col2 = st.columns([4, 1])
 
                     with col1:
@@ -369,11 +369,11 @@ try:
                         st.markdown(f"**Step Count:** {test_case.get('step_count', 0)}")
 
                         if test_case.get('steps_string'):
-                            with st.expander("📝 Test Steps", expanded=False):
+                            with st.expander("Test Steps", expanded=False):
                                 st.write(test_case['steps_string'])
 
                     with col2:
-                        if st.button("🗑️ Delete", key=f"delete_test_{idx}", type="secondary", use_container_width=True):
+                        if st.button("Delete", key=f"delete_test_{idx}", type="secondary", use_container_width=True):
                             st.session_state.delete_test_key = test_key
                             st.rerun()
 
@@ -385,11 +385,11 @@ try:
     with tab3:
         # Log tab access only once per session
         if 'test_steps_tab_logged' not in st.session_state:
-            print("\n📝 Test Steps Tab Accessed", flush=True)
+            print("\nTest Steps Tab Accessed", flush=True)
             st.session_state.test_steps_tab_logged = True
 
         st.markdown("---")
-        st.subheader("📝 All Test Steps")
+        st.subheader("All Test Steps")
 
         all_test_steps = storage.get_all_test_steps_new()
         print(f"   Retrieved {len(all_test_steps)} test steps from ChromaDB", flush=True)
@@ -442,13 +442,13 @@ try:
                 # Export CSV with UTF-8 encoding and cleaned data
                 csv = df_csv.to_csv(index=False, encoding='utf-8-sig')
                 if st.download_button(
-                    label="📥 CSV",
+                    label="CSV",
                     data=csv,
                     file_name="chromadb_test_steps.csv",
                     mime="text/csv",
                     width='stretch'
                 ):
-                    print(f"📥 CSV Download: chromadb_test_steps.csv ({len(all_test_steps)} test steps)", flush=True)
+                    print(f"CSV Download: chromadb_test_steps.csv ({len(all_test_steps)} test steps)", flush=True)
 
             st.caption(f"Showing all {len(all_test_steps)} test steps")
 
