@@ -140,6 +140,11 @@ class ChromaTestCaseStorage:
             metadata={"description": "Bulk import tracking records"}
         )
 
+        self.features = self.client.get_or_create_collection(
+            name="features",
+            metadata={"description": "Project Features grouping stories and test cases"}
+        )
+
     # ========== STORAGE METHODS (2-COLLECTION WITH STEPS AS JSON) ==========
 
     def store_complete_story_with_tests(self, story_key: str, story_summary: str,
@@ -313,7 +318,8 @@ class ChromaTestCaseStorage:
 
     def store_test_case_with_steps(self, test_key: str, story_key: str, summary: str,
                                    steps: List[Dict], update_existing: bool = False,
-                                   title: str = None) -> Dict:
+                                   title: str = None, project_key: str = None,
+                                   feature_id: str = None, feature_name: str = None) -> Dict:
         """
         Store a single test case with ALL steps as a formatted string in metadata (single row)
 
@@ -324,6 +330,9 @@ class ChromaTestCaseStorage:
             steps: List of step dictionaries with Step, Action, Data, Expected Result
             update_existing: Whether to update if exists
             title: Test case title (optional, defaults to summary)
+            project_key: Optional Jira project key to tag this test case with
+            feature_id: Optional feature identifier (e.g. an epic/story key used as feature anchor)
+            feature_name: Optional human-readable feature name
 
         Returns:
             Dictionary with action performed
@@ -398,6 +407,14 @@ class ChromaTestCaseStorage:
             "steps_json": steps_json,  # Also keep JSON for programmatic access
             "stored_at": datetime.now().isoformat()
         }
+
+        # Tag with project/feature if provided
+        if project_key:
+            metadata["project_key"] = project_key
+        if feature_id:
+            metadata["feature_id"] = feature_id
+        if feature_name:
+            metadata["feature_name"] = self._clean_text(feature_name)
 
         # Add to collection
         self.test_cases.add(
@@ -545,6 +562,21 @@ class ChromaTestCaseStorage:
                 })
 
         return test_cases
+
+    def get_story_by_key(self, story_key: str) -> Optional[Dict]:
+        """Get a single story by its story_key, if it already exists in storage"""
+        try:
+            results = self.stories.get(ids=[story_key], include=['metadatas'])
+            if results and results['ids'] and len(results['ids']) > 0:
+                metadata = results['metadatas'][0] if results['metadatas'] else {}
+                test_count = int(metadata.get('test_case_count', 0))
+                story_data = dict(metadata)
+                story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
+                return story_data
+            return None
+        except Exception as e:
+            print(f"Error getting story by key {story_key}: {e}")
+            return None
 
     def get_test_case_by_key(self, test_key: str) -> Optional[Dict]:
         """Get a single test case by its key with steps as both string and parsed JSON"""
@@ -742,6 +774,225 @@ class ChromaTestCaseStorage:
             print(f"Error getting all epics: {e}")
             return []
 
+    # ========== FEATURE OPERATIONS ==========
+    # A "feature" groups stories and test cases under a Project, so users can
+    # organize related stories/test cases (e.g. "Checkout Flow") and view them
+    # together regardless of which individual story/epic they came from.
+
+    def store_feature(self, feature_id: str, project_key: str, feature_name: str,
+                      description: str = "") -> bool:
+        """Create or update a feature record under a project.
+
+        Args:
+            feature_id: Unique identifier for the feature (e.g. the seed story/epic key
+                        used to create it, or a generated id)
+            project_key: Jira project key this feature belongs to (e.g. 'AGRDIG')
+            feature_name: Human-readable feature name (e.g. 'Checkout Flow')
+            description: Optional free-text description of the feature
+        """
+        try:
+            cleaned_name = self._clean_text(feature_name)
+            cleaned_desc = self._clean_text(description)
+            document = f"{cleaned_name} {cleaned_desc}"
+
+            existing = self.get_feature(feature_id)
+
+            self.features.upsert(
+                ids=[feature_id],
+                metadatas=[{
+                    "feature_id": feature_id,
+                    "project_key": project_key,
+                    "feature_name": cleaned_name,
+                    "description": cleaned_desc,
+                    "story_count": existing.get("story_count", "0") if existing else "0",
+                    "test_case_count": existing.get("test_case_count", "0") if existing else "0",
+                    "created_date": existing.get("created_date", datetime.now().isoformat()) if existing else datetime.now().isoformat(),
+                    "last_updated": datetime.now().isoformat()
+                }],
+                documents=[document]
+            )
+            return True
+        except Exception as e:
+            print(f"Error storing feature {feature_id}: {e}")
+            return False
+
+    def get_or_create_feature(self, project_key: str, feature_name: str,
+                              description: str = "") -> Optional[str]:
+        """Look up a feature by name under a project, creating it if it doesn't exist.
+
+        Args:
+            project_key: Jira project key (e.g. 'AGRDIG')
+            feature_name: Human-readable feature name (e.g. 'Checkout Flow')
+            description: Optional description used only when creating a new feature
+
+        Returns:
+            feature_id if project_key and feature_name are provided, else None
+        """
+        if not project_key or not feature_name or not feature_name.strip():
+            return None
+
+        feature_name = feature_name.strip()
+        matching_feature = next(
+            (f for f in self.get_features_by_project(project_key)
+             if f.get('feature_name', '').lower() == feature_name.lower()),
+            None
+        )
+        if matching_feature:
+            return matching_feature.get('feature_id')
+
+        import re as _re
+        slug = _re.sub(r'[^a-z0-9]+', '-', feature_name.lower()).strip('-')
+        feature_id = f"{project_key}-{slug}"
+        self.store_feature(feature_id, project_key, feature_name, description)
+        return feature_id
+
+    def get_feature(self, feature_id: str) -> Optional[Dict]:
+        """Get a single feature by its id"""
+        try:
+            results = self.features.get(ids=[feature_id])
+            if results and results['metadatas'] and len(results['metadatas']) > 0:
+                return results['metadatas'][0]
+            return None
+        except Exception as e:
+            print(f"Error getting feature {feature_id}: {e}")
+            return None
+
+    def get_all_features(self) -> List[Dict]:
+        """Get all features across all projects"""
+        try:
+            results = self.features.get()
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting all features: {e}")
+            return []
+
+    def get_features_by_project(self, project_key: str) -> List[Dict]:
+        """Get all features for a specific project"""
+        try:
+            results = self.features.get(where={"project_key": project_key})
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting features for project {project_key}: {e}")
+            return []
+
+    def update_feature_counts(self, feature_id: str) -> bool:
+        """Recompute and persist story_count/test_case_count for a feature
+        based on the stories/test cases currently tagged with it."""
+        try:
+            feature = self.get_feature(feature_id)
+            if not feature:
+                return False
+
+            stories = self.get_stories_by_feature(feature_id)
+            test_cases = self.get_test_cases_by_feature(feature_id)
+
+            feature['story_count'] = str(len(stories))
+            feature['test_case_count'] = str(len(test_cases))
+            feature['last_updated'] = datetime.now().isoformat()
+
+            self.features.update(ids=[feature_id], metadatas=[feature])
+            return True
+        except Exception as e:
+            print(f"Error updating feature counts for {feature_id}: {e}")
+            return False
+
+    def get_stories_by_feature(self, feature_id: str) -> List[Dict]:
+        """Get all stories tagged with a specific feature_id"""
+        try:
+            results = self.stories.get(
+                where={"feature_id": feature_id},
+                include=['metadatas']
+            )
+
+            stories = []
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    test_count = int(metadata.get('test_case_count', 0))
+                    story_data = dict(metadata)
+                    story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
+                    stories.append(story_data)
+
+            return stories
+        except Exception as e:
+            print(f"Error getting stories by feature: {e}")
+            return []
+
+    def get_stories_by_feature_name(self, feature_name: str) -> List[Dict]:
+        """Get all stories tagged with a specific feature_name (case-sensitive exact match
+        on the cleaned name). Useful when the caller only has a feature name, not an id."""
+        try:
+            cleaned_name = self._clean_text(feature_name)
+            results = self.stories.get(
+                where={"feature_name": cleaned_name},
+                include=['metadatas']
+            )
+
+            stories = []
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    test_count = int(metadata.get('test_case_count', 0))
+                    story_data = dict(metadata)
+                    story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
+                    stories.append(story_data)
+
+            return stories
+        except Exception as e:
+            print(f"Error getting stories by feature name: {e}")
+            return []
+
+    def get_test_cases_by_feature_name(self, feature_name: str) -> List[Dict]:
+        """Get all test cases tagged with a specific feature_name, with steps parsed"""
+        try:
+            cleaned_name = self._clean_text(feature_name)
+            results = self.test_cases.get(
+                where={"feature_name": cleaned_name},
+                include=['metadatas']
+            )
+
+            test_cases = []
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    steps_json = metadata.get('steps_json', '[]')
+                    try:
+                        steps = json.loads(steps_json) if steps_json else []
+                    except Exception:
+                        steps = []
+
+                    tc_data = dict(metadata)
+                    tc_data['steps'] = steps
+                    test_cases.append(tc_data)
+
+            return test_cases
+        except Exception as e:
+            print(f"Error getting test cases by feature name: {e}")
+            return []
+
+    def get_test_cases_by_feature(self, feature_id: str) -> List[Dict]:
+        """Get all test cases tagged with a specific feature_id, with steps parsed"""
+        try:
+            results = self.test_cases.get(
+                where={"feature_id": feature_id},
+                include=['metadatas']
+            )
+
+            test_cases = []
+            if results and results['metadatas']:
+                for metadata in results['metadatas']:
+                    steps_json = metadata.get('steps_json', '[]')
+                    try:
+                        steps = json.loads(steps_json) if steps_json else []
+                    except Exception:
+                        steps = []
+
+                    tc_data = dict(metadata)
+                    tc_data['steps'] = steps
+                    test_cases.append(tc_data)
+
+            return test_cases
+        except Exception as e:
+            print(f"Error getting test cases by feature: {e}")
+            return []
+
     # ========== BULK IMPORT OPERATIONS ==========
 
     def create_import_record(self, import_id: str, epic_key: str,
@@ -936,6 +1187,14 @@ class ChromaTestCaseStorage:
             for key in ['test_execution_id', 'status']:
                 if key in test_data:
                     metadata[key] = str(test_data[key])
+
+            # Tag with project/feature if provided
+            if test_data.get('project_key'):
+                metadata['project_key'] = test_data['project_key']
+            if test_data.get('feature_id'):
+                metadata['feature_id'] = test_data['feature_id']
+            if test_data.get('feature_name'):
+                metadata['feature_name'] = self._clean_text(test_data['feature_name'])
 
             # Create document for embedding
             document = f"{metadata['title']} " + " ".join([

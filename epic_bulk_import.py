@@ -19,22 +19,38 @@ class EpicBulkImportWorkflow:
         self.xray_client = XrayCloudClient()
         self.chroma_storage = ChromaTestCaseStorage()
     
-    def import_epic(self, 
+    def import_epic(self,
                    epic_key: str,
                    progress_callback: Optional[Callable[[int, int, str], None]] = None,
-                   status_callback: Optional[Callable[[str], None]] = None) -> Dict:
+                   status_callback: Optional[Callable[[str], None]] = None,
+                   feature_name: Optional[str] = None) -> Dict:
         """
         Import complete epic with all stories and test cases
-        
+
         Args:
             epic_key: Epic key (e.g., 'AGRDIG-1000')
             progress_callback: Callback function(current, total, message)
             status_callback: Callback function(status_message)
-        
+            feature_name: Optional feature name to tag all imported stories/test cases
+                          under. The feature is looked up (or created) under the
+                          project derived from the epic key.
+
         Returns:
             Dict with import results
         """
         import_id = f"import_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+        # Resolve feature tagging (if requested)
+        tag_kwargs = {}
+        project_key = epic_key.split('-')[0] if '-' in epic_key else ''
+        if feature_name and feature_name.strip():
+            feature_id = self.chroma_storage.get_or_create_feature(project_key, feature_name.strip())
+            if feature_id:
+                tag_kwargs = {
+                    'project_key': project_key,
+                    'feature_id': feature_id,
+                    'feature_name': feature_name.strip()
+                }
         
         result = {
             'success': False,
@@ -111,7 +127,8 @@ class EpicBulkImportWorkflow:
                         story,
                         epic_key,
                         status_callback,
-                        result['unique_test_keys']
+                        result['unique_test_keys'],
+                        tag_kwargs
                     )
 
                     result['stories_imported'] += 1
@@ -133,7 +150,11 @@ class EpicBulkImportWorkflow:
                     traceback.print_exc()
             
             # Step 4: Skip updating epic counts (we don't store epics anymore)
-            
+
+            # Update feature counts if stories/test cases were tagged to a feature
+            if tag_kwargs.get('feature_id'):
+                self.chroma_storage.update_feature_counts(tag_kwargs['feature_id'])
+
             # Complete import record
             self.chroma_storage.complete_import_record(
                 import_id,
@@ -174,7 +195,8 @@ class EpicBulkImportWorkflow:
 
     def _process_story(self, story: Dict, epic_key: str,
                       status_callback: Optional[Callable[[str], None]] = None,
-                      unique_test_keys: set = None) -> set:
+                      unique_test_keys: set = None,
+                      tag_kwargs: Optional[Dict] = None) -> set:
         """
         Process a single story: store story and fetch/store test cases
 
@@ -183,12 +205,16 @@ class EpicBulkImportWorkflow:
             epic_key: Epic key
             status_callback: Status callback function
             unique_test_keys: Set of unique test keys to track duplicates
+            tag_kwargs: Optional dict with project_key/feature_id/feature_name to
+                        tag the story and its test cases with
 
         Returns:
             Set of test case keys added (for deduplication)
         """
         if unique_test_keys is None:
             unique_test_keys = set()
+        if tag_kwargs is None:
+            tag_kwargs = {}
         from app import parse_adf_to_text
 
         # Safely extract story key
@@ -226,7 +252,8 @@ class EpicBulkImportWorkflow:
             status=fields.get('status', {}).get('name', ''),
             priority=fields.get('priority', {}).get('name', ''),
             assignee=fields.get('assignee', {}).get('displayName', '') if fields.get('assignee') else '',
-            source='jira'
+            source='jira',
+            **tag_kwargs
         )
 
         # Try to fetch test cases from Xray using multiple methods
@@ -250,7 +277,8 @@ class EpicBulkImportWorkflow:
                         title=test_details['title'],
                         steps=test_details['steps'],
                         test_execution_id='',  # No specific execution
-                        status='TODO'
+                        status='TODO',
+                        **tag_kwargs
                     )
                     # Track unique test keys
                     unique_test_keys.add(test_details['key'])
@@ -285,7 +313,8 @@ class EpicBulkImportWorkflow:
                                     title=test_details['title'],
                                     steps=test_details['steps'],
                                     test_execution_id=test_exec_key,
-                                    status='TODO'
+                                    status='TODO',
+                                    **tag_kwargs
                                 )
                                 # Track unique test keys
                                 unique_test_keys.add(test_details['key'])
@@ -301,7 +330,8 @@ class EpicBulkImportWorkflow:
                     description=full_description,
                     test_case_count=test_count,
                     update_existing=True,
-                    epic_key=epic_key
+                    epic_key=epic_key,
+                    **tag_kwargs
                 )
 
             print(f"   ✅ Story {story_key}: {test_count} test cases imported")

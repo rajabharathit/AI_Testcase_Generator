@@ -88,13 +88,16 @@ class StoryImportWorkflow:
         self.xray_client = XrayCloudClient()
         self.chroma_storage = ChromaTestCaseStorage()
     
-    def import_story_with_tests(self, story_key: str) -> Dict:
+    def import_story_with_tests(self, story_key: str, feature_name: Optional[str] = None) -> Dict:
         """
         Import story details and test cases from Jira/Xray to ChromaDB
-        
+
         Args:
             story_key: Story ID (e.g., 'AGRDIG-3059')
-        
+            feature_name: Optional feature name to tag the story/test cases under.
+                          If provided, the feature is looked up (or created) under
+                          the project derived from the story key.
+
         Returns:
             Import results
         """
@@ -106,7 +109,19 @@ class StoryImportWorkflow:
             'test_executions_found': 0,
             'errors': []
         }
-        
+
+        # Resolve feature tagging (if requested)
+        tag_kwargs = {}
+        project_key = story_key.split('-')[0] if '-' in story_key else ''
+        if feature_name and feature_name.strip():
+            feature_id = self.chroma_storage.get_or_create_feature(project_key, feature_name.strip())
+            if feature_id:
+                tag_kwargs = {
+                    'project_key': project_key,
+                    'feature_id': feature_id,
+                    'feature_name': feature_name.strip()
+                }
+
         try:
             # Step 1: Fetch story from Jira
             story_data = self.jira_service.get_issue(story_key)
@@ -208,7 +223,8 @@ class StoryImportWorkflow:
                         test_case_count=len(test_cases),
                         status=status,
                         priority=priority,
-                        assignee=assignee
+                        assignee=assignee,
+                        **tag_kwargs
                     )
                 else:
                     story_stored = self.chroma_storage.store_story(
@@ -219,13 +235,15 @@ class StoryImportWorkflow:
                         test_case_count=len(test_cases),
                         status=status,
                         priority=priority,
-                        assignee=assignee
+                        assignee=assignee,
+                        update_existing=True,
+                        **tag_kwargs
                     )
-                
+
                 result['story_stored'] = story_stored
             except Exception as e:
                 result['errors'].append(f"Failed to store story: {str(e)}")
-            
+
             # Step 4: Store test cases in ChromaDB
             for test_case in test_cases:
                 try:
@@ -238,28 +256,28 @@ class StoryImportWorkflow:
                             title=test_case['title'],
                             steps=test_case['steps'],
                             test_execution_id=test_case['test_execution_key'],
-                            status='TODO'
+                            status='TODO',
+                            **tag_kwargs
                         )
                     else:
                         # Store without epic
-                        steps_json = test_case['steps']
-                        steps_string = '\n'.join([
-                            f"Step {s['Step']}: {s['Action']} | Data: {s.get('Data', '')} | Expected: {s['Expected Result']}"
-                            for s in steps_json
-                        ])
-                        
-                        self.chroma_storage.store_test_case(
-                            test_case_key=test_case['key'],
+                        self.chroma_storage.store_test_case_with_steps(
+                            test_key=test_case['key'],
                             story_key=story_key,
+                            summary=test_case['title'],
+                            steps=test_case['steps'],
+                            update_existing=True,
                             title=test_case['title'],
-                            steps_json=steps_json,
-                            steps_string=steps_string
+                            **tag_kwargs
                         )
-                    
+
                     result['test_cases_stored'] += 1
                 except Exception as e:
                     result['errors'].append(f"Failed to store test {test_case['key']}: {str(e)}")
-            
+
+            if tag_kwargs.get('feature_id'):
+                self.chroma_storage.update_feature_counts(tag_kwargs['feature_id'])
+
             result['success'] = result['story_stored']
             return result
 

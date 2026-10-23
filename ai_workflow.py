@@ -25,18 +25,35 @@ class AITestGenerationWorkflow:
         self.chroma_storage = ChromaTestCaseStorage()
         self.ai_generator = AITestGenerator()
     
-    def generate_tests_for_story(self, 
+    def get_clarifying_questions(self, story: Dict, similar_stories: Optional[List[Dict]] = None) -> Dict:
+        """
+        Ask the AI if it needs more information about the story before generating
+        test cases. Thin wrapper around AITestGenerator.generate_clarifying_questions.
+
+        Args:
+            story: Story details dict (story_key, title, description, acceptance_criteria)
+            similar_stories: Optional similar stories for extra context
+
+        Returns:
+            Dictionary with 'success', 'needs_clarification', 'questions', 'reasoning'
+        """
+        return self.ai_generator.generate_clarifying_questions(story, similar_stories)
+
+    def generate_tests_for_story(self,
                                  story_id: str,
                                  num_similar_stories: int = 5,
-                                 num_test_cases: int = 5) -> Dict:
+                                 num_test_cases: int = 5,
+                                 clarifications: Optional[Dict[str, str]] = None) -> Dict:
         """
         Complete workflow to generate test cases for a story
-        
+
         Args:
             story_id: Jira story ID (e.g., 'AGRDIG-3500')
             num_similar_stories: Number of similar stories to retrieve (default: 5)
             num_test_cases: Number of test cases to generate (default: 5)
-            
+            clarifications: Optional dict mapping clarifying question -> user's answer,
+                             collected interactively before generation
+
         Returns:
             Dictionary with:
                 - story: Story details
@@ -179,7 +196,8 @@ class AITestGenerationWorkflow:
                 new_story=story,
                 similar_stories=similar_stories,
                 similar_test_cases=similar_test_cases,
-                num_test_cases=num_test_cases
+                num_test_cases=num_test_cases,
+                clarifications=clarifications
             )
             
             if not ai_result['success']:

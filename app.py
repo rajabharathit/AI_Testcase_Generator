@@ -1211,6 +1211,14 @@ def display_story_import_section():
         else:
             import_btn = st.button("Import Epic", type="primary", use_container_width=True)
 
+    feature_name_value = st.text_input(
+        "Feature Name (optional)",
+        placeholder="e.g., Checkout Flow",
+        help="Tag the imported story/epic data under this feature name so it can be "
+             "looked up later in the Projects & Features tab or AI Test Generator.",
+        key="import_feature_name"
+    )
+
     if import_btn and issue_id:
         if import_type == "Single Story":
             # Single Story Import
@@ -1220,9 +1228,11 @@ def display_story_import_section():
                 workflow = StoryImportWorkflow()
 
                 with st.spinner(f"Importing story {issue_id}..."):
-                    result = workflow.import_story_with_tests(issue_id)
+                    result = workflow.import_story_with_tests(issue_id, feature_name=feature_name_value or None)
 
                 if result['success']:
+                    if feature_name_value:
+                        st.caption(f"🏷️ Tagged under feature: **{feature_name_value}**")
                     st.success(f"Successfully imported story {issue_id}!")
 
                     # Display summary
@@ -1294,13 +1304,16 @@ def display_story_import_section():
                     result = workflow.import_epic(
                         epic_key=issue_id,
                         progress_callback=update_progress,
-                        status_callback=update_status
+                        status_callback=update_status,
+                        feature_name=feature_name_value or None
                     )
 
                 progress_bar.empty()
                 status_text.empty()
 
                 if result['success']:
+                    if feature_name_value:
+                        st.caption(f"🏷️ Tagged under feature: **{feature_name_value}**")
                     st.success(f"Successfully imported epic {issue_id}!")
 
                     # Display summary
@@ -1740,14 +1753,15 @@ def main():
         return
 
     # Create tabs for different sections
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
         "Sprint Stories",
         "Story Details",
         "Xray Test Cases",
         "AI Test Generator",
         "Import Data",
         "Search by Label",
-        "Advanced Search"
+        "Advanced Search",
+        "Projects & Features"
     ])
 
     with tab1:
@@ -1771,6 +1785,210 @@ def main():
     with tab7:
         display_search_section(st.session_state.jira_service)
 
+    with tab8:
+        display_feature_management_section()
+
+
+def display_feature_management_section():
+    """Display Project/Feature management section.
+
+    Flow: enter a Project, create or select a Feature under it, then pull a Story
+    from Jira (+ its Xray test cases) and tag/store it under that feature. Each
+    feature has a table of all its stories and test cases.
+    """
+    from chroma_storage import ChromaTestCaseStorage
+    import re as _re
+
+    st.header("📁 Projects & Features")
+    st.markdown("""
+    Organize stories and test cases under **Features** within a **Project**.
+    1. Enter a Project, then create or select a Feature.
+    2. Pull a Story ID (and its test cases) from Jira and tag it under that Feature.
+    3. View a table of all stories/test cases stored under the Feature.
+    """)
+    st.markdown("---")
+
+    chroma = ChromaTestCaseStorage()
+
+    # ---- Step 1: Project ----
+    st.subheader("Step 1: Project")
+    project_key = st.text_input(
+        "Project Key",
+        placeholder="e.g., AGRDIG",
+        help="The Jira project key these features belong to",
+        key="feat_project_key"
+    ).strip().upper()
+
+    if not project_key:
+        st.info("Enter a Project Key to continue.")
+        return
+
+    existing_features = chroma.get_features_by_project(project_key)
+
+    # ---- Step 2: Feature ----
+    st.markdown("---")
+    st.subheader("Step 2: Feature")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.markdown("**Select an Existing Feature**")
+        feature_options = {"-- None --": None}
+        for f in existing_features:
+            feature_options[f"{f.get('feature_name')} ({f.get('feature_id')})"] = f.get('feature_id')
+
+        selected_label = st.selectbox("Existing Features", list(feature_options.keys()), key="feat_select_existing")
+        selected_feature_id = feature_options[selected_label]
+
+    with col2:
+        st.markdown("**Or Create a New Feature**")
+        new_feature_name = st.text_input("Feature Name", placeholder="e.g., Checkout Flow", key="feat_new_name")
+        new_feature_desc = st.text_area("Description (optional)", key="feat_new_desc", height=68)
+
+        if st.button("➕ Create Feature", use_container_width=True, disabled=not new_feature_name.strip()):
+            slug = _re.sub(r'[^a-z0-9]+', '-', new_feature_name.strip().lower()).strip('-')
+            feature_id = f"{project_key}-{slug}"
+            if chroma.store_feature(feature_id, project_key, new_feature_name.strip(), new_feature_desc.strip()):
+                st.success(f"✅ Feature '{new_feature_name}' created (id: {feature_id})")
+                st.session_state.feat_select_existing = f"{new_feature_name.strip()} ({feature_id})"
+                st.rerun()
+            else:
+                st.error("Failed to create feature.")
+
+    active_feature_id = selected_feature_id
+    if not active_feature_id:
+        st.info("Select or create a Feature to tag stories under it.")
+        return
+
+    active_feature = chroma.get_feature(active_feature_id)
+    if not active_feature:
+        st.error("Could not load the selected feature.")
+        return
+
+    st.success(f"Active Feature: **{active_feature.get('feature_name')}** (Project: {project_key})")
+
+    # ---- Step 3: Add a Story to this Feature ----
+    st.markdown("---")
+    st.subheader("Step 3: Pull a Story into this Feature")
+
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        feat_story_id = st.text_input(
+            "Story ID",
+            placeholder="e.g., AGRDIG-3500",
+            key="feat_story_id_input"
+        )
+    with col2:
+        st.write("")
+        st.write("")
+        fetch_and_tag = st.button("Fetch & Tag Story", type="primary", use_container_width=True)
+
+    if fetch_and_tag and feat_story_id:
+        try:
+            jira_service = st.session_state.jira_service
+            with st.spinner(f"Fetching {feat_story_id} from Jira..."):
+                story_data = jira_service.get_issue(feat_story_id.strip().upper())
+
+            if not story_data:
+                st.error(f"Story {feat_story_id} not found in Jira")
+            else:
+                fields = story_data.get('fields', {})
+                description = fields.get('description', '')
+                if isinstance(description, dict):
+                    description = parse_adf_to_text(description)
+
+                story_key = feat_story_id.strip().upper()
+                test_case_count = 0
+                test_cases_to_store = []
+
+                # Try to pull linked Xray test cases as well
+                try:
+                    from xray_client import XrayCloudClient
+                    xray = XrayCloudClient()
+                    xray.authenticate()
+                    test_keys = xray.get_tests_for_story(story_key)
+                    for test_key in test_keys:
+                        try:
+                            details = xray.get_test_details_with_steps(test_key)
+                            test_cases_to_store.append(details)
+                        except Exception:
+                            pass
+                    test_case_count = len(test_cases_to_store)
+                except Exception as e:
+                    st.caption(f"ℹ️ Could not fetch Xray test cases automatically: {e}")
+
+                chroma.store_story(
+                    story_key=story_key,
+                    summary=fields.get('summary', ''),
+                    description=description,
+                    test_case_count=test_case_count,
+                    update_existing=True,
+                    project_key=project_key,
+                    feature_id=active_feature_id,
+                    feature_name=active_feature.get('feature_name')
+                )
+
+                for tc in test_cases_to_store:
+                    chroma.store_test_case_with_steps(
+                        test_key=tc['key'],
+                        story_key=story_key,
+                        summary=tc['title'],
+                        steps=tc['steps'],
+                        update_existing=True,
+                        project_key=project_key,
+                        feature_id=active_feature_id,
+                        feature_name=active_feature.get('feature_name')
+                    )
+
+                chroma.update_feature_counts(active_feature_id)
+
+                st.success(
+                    f"✅ Story {story_key} tagged under feature '{active_feature.get('feature_name')}' "
+                    f"with {test_case_count} test case(s)."
+                )
+                st.rerun()
+
+        except Exception as e:
+            st.error(f"Error fetching/tagging story: {str(e)}")
+            st.exception(e)
+
+    # ---- Step 4: Feature Table ----
+    st.markdown("---")
+    st.subheader(f"📊 Feature Details: {active_feature.get('feature_name')}")
+
+    feature_stories = chroma.get_stories_by_feature(active_feature_id)
+    feature_tests = chroma.get_test_cases_by_feature(active_feature_id)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        st.metric("Stories", len(feature_stories))
+    with col2:
+        st.metric("Test Cases", len(feature_tests))
+
+    st.markdown("**Stories**")
+    if feature_stories:
+        stories_df = pd.DataFrame([{
+            'Story ID': s.get('story_key', ''),
+            'Title': s.get('title', ''),
+            'Status': s.get('status', ''),
+            'Has Test Cases': s.get('has_test_cases', 'No')
+        } for s in feature_stories])
+        st.dataframe(stories_df, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No stories tagged under this feature yet.")
+
+    st.markdown("**Test Cases**")
+    if feature_tests:
+        tests_df = pd.DataFrame([{
+            'Test ID': t.get('test_key', ''),
+            'Story ID': t.get('story_key', ''),
+            'Summary': t.get('summary', t.get('title', '')),
+            'Steps': len(t.get('steps', []))
+        } for t in feature_tests])
+        st.dataframe(tests_df, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No test cases tagged under this feature yet.")
+
 
 def display_ai_test_generator_section():
     """Display AI Test Case Generator section"""
@@ -1792,7 +2010,7 @@ def display_ai_test_generator_section():
     # Step 1: Fetch Story
     st.subheader("Step 1: Fetch Story from Jira")
 
-    col1, col2 = st.columns([3, 1])
+    col1, col2, col3 = st.columns([3, 2, 1])
 
     with col1:
         story_id = st.text_input(
@@ -1803,6 +2021,15 @@ def display_ai_test_generator_section():
         )
 
     with col2:
+        feature_name_input = st.text_input(
+            "Feature Name (optional)",
+            placeholder="e.g., Checkout Flow",
+            help="If this story belongs to a feature you've worked with before, "
+                 "enter its name to reuse related stories/test cases already stored.",
+            key="ai_feature_name_input"
+        )
+
+    with col3:
         st.write("")  # Spacing
         st.write("")  # Spacing
         fetch_button = st.button("Fetch Story", type="primary", use_container_width=True)
@@ -1923,6 +2150,17 @@ def display_ai_test_generator_section():
 
                 # Store in session state
                 st.session_state.ai_fetched_story = story_info
+                st.session_state.ai_feature_name = feature_name_input.strip() if feature_name_input else ''
+                # Reset any previous feature-lookup / clarification state for a fresh story
+                st.session_state.pop('ai_feature_lookup', None)
+                st.session_state.pop('ai_feature_decision', None)
+                st.session_state.pop('ai_feature_existing_stories', None)
+                st.session_state.pop('ai_feature_existing_tests', None)
+                st.session_state.pop('ai_clarify_method', None)
+                st.session_state.pop('ai_clarify_params', None)
+                st.session_state.pop('ai_clarifying_questions', None)
+                st.session_state.pop('ai_clarify_answers', None)
+                st.session_state.pop('ai_clarify_ready', None)
                 st.success(f"✅ Successfully fetched story: {story_info['title']}")
                 st.rerun()
 
@@ -1968,340 +2206,199 @@ def display_ai_test_generator_section():
             else:
                 st.write("No acceptance criteria available")
 
-        st.markdown("---")
-        st.subheader("Step 3: Find Similar Stories in Jira")
+        # Step 2.5: Feature/Story-aware lookup
+        # Checks for existing data two ways: (1) by Feature Name, if provided,
+        # and (2) by the Story ID itself, in case this exact story was already imported/generated before.
+        feature_name = st.session_state.get('ai_feature_name', '')
+        if 'ai_feature_decision' not in st.session_state:
+            from chroma_storage import ChromaTestCaseStorage
+            feature_chroma = ChromaTestCaseStorage()
 
-        st.info("""
-        🤖 **AI-Powered Semantic Search**
+            existing_feature_stories = []
+            existing_feature_tests = []
+            lookup_label = ""
 
-        This feature uses Azure OpenAI to understand the **meaning and functionality** of your story:
-        - Analyzes title, description, and acceptance criteria
-        - Compares semantically with ALL stories in the project
-        - Finds stories with similar functionality (not just matching keywords)
-        - Returns stories ranked by relevance
-        """)
+            if feature_name:
+                existing_feature_stories = feature_chroma.get_stories_by_feature_name(feature_name)
+                existing_feature_tests = feature_chroma.get_test_cases_by_feature_name(feature_name)
+                lookup_label = f"feature **{feature_name}**"
 
-        col1, col2 = st.columns([2, 1])
+            # Fall back to a lookup by Story ID if no feature match was found
+            if not existing_feature_stories and not existing_feature_tests:
+                existing_story = feature_chroma.get_story_by_key(story['story_key'])
+                if existing_story:
+                    existing_feature_stories = [existing_story]
+                    existing_feature_tests = feature_chroma.get_test_cases_by_story(story['story_key'])
+                    lookup_label = f"story **{story['story_key']}**"
 
-        with col1:
-            use_ai = st.checkbox(
-                "Use AI Semantic Search (Recommended)",
-                value=True,
-                help="Uses Azure OpenAI embeddings for intelligent similarity. Uncheck for simple text matching."
-            )
+            st.markdown("---")
+            st.subheader(f"🔎 Existing Data Check: \"{feature_name}\"" if feature_name else "🔎 Existing Data Check")
 
-        with col2:
-            num_similar_jira = st.number_input(
-                "Max Similar Stories",
-                min_value=1,
-                max_value=20,
-                value=10,
-                key="num_similar_jira"
-            )
+            if existing_feature_stories or existing_feature_tests:
+                st.info(
+                    f"Related to {lookup_label}, we already have "
+                    f"**{len(existing_feature_stories)}** stories and **{len(existing_feature_tests)}** "
+                    f"test cases stored. Are these okay to use for generating new test cases, "
+                    f"or would you like to pull fresh details from Jira instead?"
+                )
 
-        if st.button("🔍 Find Similar Stories in Jira", type="primary", use_container_width=True):
-            with st.spinner("Searching Jira for similar stories..."):
-                try:
-                    # Get the story from session state
-                    if 'ai_fetched_story' not in st.session_state:
-                        st.error("Please fetch a story first!")
-                        st.stop()
+                with st.expander("📋 Preview existing stories/test cases found", expanded=False):
+                    for s in existing_feature_stories[:10]:
+                        st.markdown(f"- **{s.get('story_key', 'N/A')}**: {s.get('title', 'N/A')}")
+                    if len(existing_feature_stories) > 10:
+                        st.caption(f"... and {len(existing_feature_stories) - 10} more stories")
+                    for tc in existing_feature_tests[:10]:
+                        st.markdown(f"  - 🧪 {tc.get('test_key', 'N/A')}: {tc.get('summary', tc.get('title', 'N/A'))}")
+                    if len(existing_feature_tests) > 10:
+                        st.caption(f"... and {len(existing_feature_tests) - 10} more test cases")
 
-                    current_story = st.session_state.ai_fetched_story
-
-                    # Validate story_key exists
-                    if 'story_key' not in current_story:
-                        st.error(f"Story data is missing 'story_key'. Available keys: {list(current_story.keys())}")
-                        st.stop()
-
-                    # Use the JiraService from session state
-                    if 'jira_service' not in st.session_state:
-                        from jira_service import JiraService
-                        st.session_state.jira_service = JiraService()
-
-                    jira_service = st.session_state.jira_service
-                    similar_stories_jira = jira_service.find_similar_stories_in_jira(
-                        story_key=current_story['story_key'],
-                        max_results=num_similar_jira,
-                        use_ai_similarity=use_ai
+                col1, col2 = st.columns(2)
+                with col1:
+                    use_existing_clicked = st.button(
+                        "✅ Use Existing Feature Data", type="primary", use_container_width=True,
+                        key="use_existing_feature_data"
+                    )
+                with col2:
+                    pull_fresh_clicked = st.button(
+                        "🔄 Pull Fresh Data from Jira", use_container_width=True,
+                        key="pull_fresh_feature_data"
                     )
 
-                    st.session_state.jira_similar_stories = similar_stories_jira
-                    st.session_state.show_jira_similar = True
-
-                    # Show option to store in ChromaDB
-                    st.success(f"✅ Found {len(similar_stories_jira)} similar stories in Jira!")
-                    st.info("💾 You can now import these similar stories to ChromaDB below")
+                if use_existing_clicked:
+                    st.session_state.ai_feature_decision = 'use_existing'
+                    st.session_state.ai_feature_existing_stories = existing_feature_stories
+                    st.session_state.ai_feature_existing_tests = existing_feature_tests
                     st.rerun()
 
-                except KeyError as ke:
-                    st.error(f"Missing key in story data: {str(ke)}")
-                    st.error(f"Story data: {st.session_state.get('ai_fetched_story', {})}")
-                except Exception as e:
-                    st.error(f"Error finding similar stories: {str(e)}")
-                    import traceback
-                    st.exception(e)
+                if pull_fresh_clicked:
+                    st.session_state.ai_feature_decision = 'fetch_fresh'
+                    st.session_state.ai_fresh_fetch_pending = True
+                    st.rerun()
 
-        # Display Jira similar stories if found
-        if st.session_state.get('show_jira_similar') and st.session_state.get('jira_similar_stories'):
-            st.markdown("---")
-            st.subheader("📊 Similar Stories Found in Jira")
-
-            similar_stories = st.session_state.jira_similar_stories
-
-            # Summary metrics
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                st.metric("Total Found", len(similar_stories))
-            with col2:
-                avg_score = sum(s['match_score'] for s in similar_stories) / len(similar_stories) if similar_stories else 0
-                st.metric("Avg Match Score", f"{avg_score:.1%}")
-            with col3:
-                high_match = len([s for s in similar_stories if s['match_score'] > 0.5])
-                st.metric("High Match (>50%)", high_match)
-
-            # Display similar stories in a table
-            st.markdown("### Similar Stories:")
-
-            for idx, sim_story in enumerate(similar_stories, 1):
-                match_pct = sim_story['match_score'] * 100
-
-                # Color code based on match score
-                if match_pct >= 70:
-                    badge_color = "🟢"
-                elif match_pct >= 40:
-                    badge_color = "🟡"
+                st.stop()
+            else:
+                if feature_name:
+                    st.caption(
+                        f"No existing stories/test cases found yet for feature \"{feature_name}\" "
+                        f"or story \"{story['story_key']}\". New data fetched from Jira will be "
+                        f"tagged with this feature name."
+                    )
                 else:
-                    badge_color = "🔴"
+                    st.caption(
+                        f"No existing stories/test cases found yet for story \"{story['story_key']}\". "
+                        f"Fetching fresh details from Jira."
+                    )
+                st.session_state.ai_feature_decision = 'fetch_fresh'
 
-                similarity_type = sim_story.get('similarity_type', 'Unknown')
-
-                with st.expander(f"{badge_color} {idx}. {sim_story['story_key']}: {sim_story['title']} (Match: {match_pct:.1f}%)", expanded=(idx <= 3)):
-                    # Show similarity type badge
-                    if similarity_type == 'AI Semantic':
-                        st.success(f"🤖 **{similarity_type}** - Similarity: {match_pct:.1f}%")
-                    else:
-                        st.info(f"📝 **{similarity_type}** - Similarity: {match_pct:.1f}%")
-
-                    col1, col2, col3 = st.columns(3)
-
-                    with col1:
-                        st.markdown(f"**Status:** {sim_story['status']}")
-                        st.markdown(f"**Priority:** {sim_story['priority']}")
-
-                    with col2:
-                        st.markdown(f"**Labels:** {', '.join(sim_story['labels']) if sim_story['labels'] else 'None'}")
-
-                    with col3:
-                        st.markdown(f"**Components:** {', '.join(sim_story['components']) if sim_story['components'] else 'None'}")
-
-                    st.markdown(f"**Created:** {sim_story['created'][:10] if sim_story['created'] else 'N/A'}")
-
-                    # Show description if available
-                    if sim_story.get('description'):
-                        with st.expander("📄 Description Preview", expanded=False):
-                            st.write(sim_story['description'])
-
-            # Add button to import similar stories to ChromaDB
+        # If the user chose to pull fresh data, ask for a Feature ID or Story ID so we know
+        # exactly what to re-fetch from Jira/Xray and merge into the feature's table.
+        if st.session_state.get('ai_fresh_fetch_pending'):
             st.markdown("---")
-            st.subheader("💾 Store Similar Stories to ChromaDB")
+            st.subheader("🔄 Pull Fresh Data from Jira")
+            st.caption(
+                "Enter a Feature ID or a Story ID. We'll fetch the latest details from Jira/Xray "
+                "and add anything that's missing to that feature's table (existing data is kept)."
+            )
+            fresh_id_input = st.text_input(
+                "Feature ID or Story ID",
+                placeholder="e.g., AGRDIG-checkout-flow or AGRDIG-3059",
+                key="ai_fresh_fetch_id_input"
+            )
+            fetch_merge_clicked = st.button("📥 Fetch & Merge", key="ai_fresh_fetch_merge_btn")
 
-            col1, col2 = st.columns([3, 1])
+            if fetch_merge_clicked and fresh_id_input.strip():
+                fresh_id = fresh_id_input.strip()
+                try:
+                    from chroma_storage import ChromaTestCaseStorage
+                    from story_import_workflow import StoryImportWorkflow
 
-            with col1:
-                st.info("""
-                **What will be stored:**
-                - ✅ Story details (title, description, acceptance criteria)
-                - ✅ Test cases (if the story has linked test cases in Xray)
-                - ✅ Test steps (all steps for each test case)
+                    fresh_chroma = ChromaTestCaseStorage()
+                    workflow = StoryImportWorkflow()
 
-                **Benefits:**
-                - Use as reference for AI test case generation
-                - Build your knowledge base
-                - Faster similarity searches
-                """)
+                    # Determine whether fresh_id is a Feature ID (existing feature) or a Story ID
+                    feature_match = fresh_chroma.get_feature(fresh_id)
 
-            with col2:
-                if st.button("💾 Store to ChromaDB", type="primary", use_container_width=True, key="store_similar_stories"):
-                    st.session_state.store_similar_triggered = True
-                    st.rerun()
-
-            # Handle storage process
-            if st.session_state.get('store_similar_triggered'):
-                st.markdown("---")
-                st.subheader("📊 Storing Similar Stories (with Test Cases) to ChromaDB...")
-
-                from chroma_storage import ChromaTestCaseStorage
-                from xray_client import XrayCloudClient
-
-                chroma = ChromaTestCaseStorage()
-                xray = XrayCloudClient()
-
-                # Progress tracking
-                total_stories = len(similar_stories)
-                progress_bar = st.progress(0)
-                status_text = st.empty()
-
-                import_results = {
-                    'success': 0,
-                    'failed': 0,
-                    'skipped': 0,
-                    'total_test_cases': 0,
-                    'details': []
-                }
-
-                for idx, sim_story in enumerate(similar_stories):
-                    story_key = sim_story['story_key']
-                    status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key}")
-                    progress_bar.progress((idx + 1) / total_stories)
-
-                    try:
-                        # Step 1: Try to get test cases for this story
-                        test_cases = []
-                        test_case_count = 0
-
-                        try:
-                            # Authenticate with Xray
-                            xray.authenticate()
-
-                            # Get tests linked to the story
-                            test_keys = xray.get_tests_for_story(story_key)
-
-                            if test_keys:
-                                status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key} - Fetching {len(test_keys)} test cases...")
-
-                                for test_key in test_keys:
-                                    try:
-                                        test_details = xray.get_test_details_with_steps(test_key)
-                                        test_cases.append({
-                                            'key': test_details['key'],
-                                            'title': test_details['title'],
-                                            'steps': test_details['steps']
-                                        })
-                                    except Exception as e:
-                                        print(f"Warning: Failed to fetch test {test_key}: {str(e)}")
-
-                                test_case_count = len(test_cases)
-
-                        except Exception as e:
-                            print(f"Warning: Could not fetch test cases for {story_key}: {str(e)}")
-
-                        # Step 2: Store the story
-                        result = chroma.store_story(
-                            story_key=story_key,
-                            summary=sim_story.get('title', ''),
-                            description=sim_story.get('description', ''),
-                            test_case_count=test_case_count,
-                            status=sim_story.get('status', 'Unknown'),
-                            priority=sim_story.get('priority', 'Unknown'),
-                            assignee='',
-                            labels=','.join(sim_story.get('labels', [])),
-                            components=','.join(sim_story.get('components', [])),
-                            similarity_score=sim_story.get('match_score', 0),
-                            update_existing=True
+                    if feature_match:
+                        # It's a Feature ID: merge the current story into that feature's table
+                        resolved_feature_name = feature_match.get('feature_name', feature_name)
+                        import_result = workflow.import_story_with_tests(
+                            story['story_key'], feature_name=resolved_feature_name
+                        )
+                    else:
+                        # Treat it as a Story ID: fetch that story and merge into the current feature
+                        import_result = workflow.import_story_with_tests(
+                            fresh_id, feature_name=feature_name or None
                         )
 
-                        # Step 3: Store test cases if any
-                        if test_cases:
-                            status_text.text(f"Storing {idx + 1}/{total_stories}: {story_key} - Storing {len(test_cases)} test cases...")
+                    if import_result.get('success', True) and import_result.get('story_stored'):
+                        st.success(
+                            f"✅ Fetched and merged {import_result['story_key']}: "
+                            f"{import_result.get('test_cases_stored', 0)} test case(s) stored/updated."
+                        )
+                    for err in import_result.get('errors', []):
+                        st.warning(err)
 
-                            for test_case in test_cases:
-                                try:
-                                    chroma.store_test_case_with_steps(
-                                        test_key=test_case['key'],
-                                        story_key=story_key,
-                                        summary=test_case['title'],
-                                        steps=test_case['steps'],
-                                        update_existing=True
-                                    )
-                                except Exception as e:
-                                    print(f"Warning: Failed to store test case {test_case['key']}: {str(e)}")
+                    if not import_result.get('errors'):
+                        st.session_state.pop('ai_fresh_fetch_pending', None)
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Error fetching/merging: {str(e)}")
+                    st.exception(e)
 
-                        import_results['success'] += 1
-                        import_results['total_test_cases'] += test_case_count
-                        import_results['details'].append({
-                            'story_key': story_key,
-                            'title': sim_story.get('title', '')[:50],
-                            'status': '✅ Stored',
-                            'test_cases': test_case_count,
-                            'similarity': f"{sim_story.get('match_score', 0) * 100:.1f}%"
-                        })
-
-                    except Exception as e:
-                        import_results['failed'] += 1
-                        import_results['details'].append({
-                            'story_key': story_key,
-                            'title': sim_story.get('title', '')[:50],
-                            'status': '❌ Failed',
-                            'test_cases': 0,
-                            'error': str(e)
-                        })
-
-                progress_bar.progress(1.0)
-                status_text.text("Storage complete!")
-
-                # Show summary
-                st.markdown("---")
-                st.subheader("📊 Storage Summary")
-
-                col1, col2, col3, col4 = st.columns(4)
-                with col1:
-                    st.metric("✅ Stored Stories", import_results['success'])
-                with col2:
-                    st.metric("❌ Failed", import_results['failed'])
-                with col3:
-                    st.metric("📋 Test Cases", import_results['total_test_cases'])
-                with col4:
-                    st.metric("📊 Total Stories", total_stories)
-
-                # Show detailed results
-                with st.expander("📄 Detailed Results", expanded=True):
-                    import pandas as pd
-                    df = pd.DataFrame(import_results['details'])
-                    st.dataframe(df, use_container_width=True, hide_index=True)
-
-                # Clear the trigger
-                st.session_state.store_similar_triggered = False
-
-                if import_results['total_test_cases'] > 0:
-                    st.success(f"✅ Successfully stored {import_results['success']} stories with {import_results['total_test_cases']} test cases to ChromaDB!")
-                    st.info("💡 View them in 'ChromaDB Viewer' → Stories, Test Cases, and Steps tabs")
-                else:
-                    st.success(f"✅ Successfully stored {import_results['success']} stories to ChromaDB!")
-                    st.info("💡 Note: No test cases found for these stories. View stories in 'ChromaDB Viewer' → Stories tab")
+            st.stop()
 
         st.markdown("---")
-        st.subheader("Step 4: Choose Generation Method")
+        st.subheader("Step 3: Choose Generation Method")
+
+        using_feature_table = (
+            st.session_state.get('ai_feature_decision') == 'use_existing'
+            and st.session_state.get('ai_feature_existing_stories')
+        )
+
+        num_tests_shared = st.number_input(
+            "Test Cases to Generate",
+            min_value=1,
+            max_value=20,
+            value=5,
+            key="num_tests_shared"
+        )
+        num_tests_similar = num_tests_shared
+        num_tests_scratch = num_tests_shared
 
         col1, col2 = st.columns(2)
 
         with col1:
-            st.markdown("### Method 1: Based on Similar Stories")
-            st.markdown("""
-            - AI will find similar stories in ChromaDB
-            - Generate tests based on existing test case formats
-            - Best for: Stories similar to existing ones
-            - Quality: High (learns from examples)
-            """)
+            if using_feature_table:
+                feat_stories_count = len(st.session_state.get('ai_feature_existing_stories', []))
+                feat_tests_count = len(st.session_state.get('ai_feature_existing_tests', []))
+                st.markdown("### Method 1: Based on Feature Table")
+                st.markdown(f"""
+                - AI will use **all {feat_stories_count} stories** and **{feat_tests_count} test cases**
+                  already stored under this feature (not just a subset)
+                - Generate tests based on existing test case formats from the whole feature
+                - If anything is unclear, the AI will ask clarifying questions before generating
+                - Quality: High (learns from the full feature context)
+                """)
+                num_similar = feat_stories_count or 1
+            else:
+                st.markdown("### Method 1: Based on Similar Stories")
+                st.markdown("""
+                - AI will find similar stories in ChromaDB
+                - Generate tests based on existing test case formats
+                - Best for: Stories similar to existing ones
+                - Quality: High (learns from examples)
+                """)
 
-            num_similar = st.number_input(
-                "Number of Similar Stories",
-                min_value=1,
-                max_value=10,
-                value=5,
-                key="num_similar"
-            )
-
-            num_tests_similar = st.number_input(
-                "Test Cases to Generate",
-                min_value=1,
-                max_value=20,
-                value=5,
-                key="num_tests_similar"
-            )
+                num_similar = st.number_input(
+                    "Number of Similar Stories",
+                    min_value=1,
+                    max_value=10,
+                    value=5,
+                    key="num_similar"
+                )
 
             generate_with_similar = st.button(
-                "Generate with Similar Stories",
+                "Generate from Feature Table" if using_feature_table else "Generate with Similar Stories",
                 type="primary",
                 use_container_width=True,
                 key="gen_with_similar"
@@ -2316,149 +2413,245 @@ def display_ai_test_generator_section():
             - Quality: Good (AI reasoning only)
             """)
 
-            num_tests_scratch = st.number_input(
-                "Test Cases to Generate",
-                min_value=1,
-                max_value=20,
-                value=5,
-                key="num_tests_scratch"
-            )
-
-            st.write("")  # Spacing
-            st.write("")  # Spacing
-
             generate_from_scratch = st.button(
                 "Generate from Scratch",
                 use_container_width=True,
                 key="gen_from_scratch"
             )
 
-        # Generate with similar stories
+        # Clicking either button just records the intent + params, then we check
+        # with the AI whether it has clarifying questions before actually generating.
         if generate_with_similar:
-            try:
-                from ai_workflow import AITestGenerationWorkflow
+            st.session_state.ai_clarify_method = 'similar'
+            st.session_state.ai_clarify_params = {'num_similar': num_similar, 'num_tests': num_tests_similar}
+            st.session_state.pop('ai_clarifying_questions', None)
+            st.session_state.pop('ai_clarify_answers', None)
+            st.rerun()
 
-                workflow = AITestGenerationWorkflow()
-
-                with st.spinner("Generating test cases based on similar stories..."):
-                    result = workflow.generate_tests_for_story(
-                        story_id=story['story_key'],
-                        num_similar_stories=num_similar,
-                        num_test_cases=num_tests_similar
-                    )
-
-                if result['success']:
-                    st.session_state.ai_generated_tests = result['generated_tests']
-                    st.session_state.ai_story = result['story']
-                    st.session_state.ai_similar_stories = result['similar_stories']
-                    st.session_state.ai_generation_method = 'similar'
-
-                    st.success(f"Generated {len(result['generated_tests'])} test cases using similar stories!")
-                    st.rerun()
-                else:
-                    error_msg = result.get('error', 'Unknown error')
-
-                    # Check if error is about missing test cases in similar stories
-                    if "No test cases found for similar stories" in error_msg or "No test cases available in database" in error_msg:
-                        st.error(error_msg)
-
-                        st.markdown("---")
-                        st.subheader("What Happened:")
-
-                        st.info("""
-                        The system found similar stories, but they don't have test cases to use as reference format.
-
-                        The AI needs existing test cases from similar stories to learn the format and structure.
-                        """)
-
-                        st.markdown("---")
-                        st.subheader("What to do next:")
-
-                        col1, col2 = st.columns(2)
-
-                        with col1:
-                            st.markdown("### Option 1: Import Stories with Test Cases")
-                            st.success("""
-                            Recommended for high quality
-
-                            Go to Import Story tab and import stories that have test cases.
-
-                            Steps:
-                            1. Enter a Story ID that has test cases (e.g., AGRDIG-3059)
-                            2. Click Import Story
-                            3. Verify it shows "Has Test Cases: Yes"
-                            4. Come back to this tab and try again
-
-                            Why: The AI will use those test cases as reference format to generate high-quality tests.
-                            """)
-
-                        with col2:
-                            st.markdown("### Option 2: Generate from Scratch")
-                            st.warning("""
-                            Quick but lower quality
-
-                            Use the Generate from Scratch button below instead.
-
-                            Steps:
-                            1. Scroll down to "Generate from Scratch" section
-                            2. Set number of test cases
-                            3. Click Generate from Scratch
-
-                            Note: This generates without reference format, so quality may vary.
-                            """)
-                    else:
-                        st.error(f"Generation failed: {error_msg}")
-
-            except Exception as e:
-                st.error(f"Error: {str(e)}")
-                st.exception(e)
-
-        # Generate from scratch
         if generate_from_scratch:
-            try:
-                from ai_test_generator import AITestGenerator
+            st.session_state.ai_clarify_method = 'scratch'
+            st.session_state.ai_clarify_params = {'num_tests': num_tests_scratch}
+            st.session_state.pop('ai_clarifying_questions', None)
+            st.session_state.pop('ai_clarify_answers', None)
+            st.rerun()
 
-                ai_generator = AITestGenerator()
+        # Interactive clarification + generation
+        if st.session_state.get('ai_clarify_method'):
+            clarify_method = st.session_state.ai_clarify_method
+            clarify_params = st.session_state.ai_clarify_params
+            feature_decision = st.session_state.get('ai_feature_decision')
 
-                with st.spinner("Generating test cases from scratch..."):
-                    # Generate without similar stories (no ChromaDB storage)
-                    ai_result = ai_generator.generate_test_cases(
-                        new_story=story,
-                        similar_stories=[],  # Empty - no similar stories
-                        similar_test_cases=[],  # Empty - no examples
-                        num_test_cases=num_tests_scratch
-                    )
-
-                if ai_result['success']:
-                    # Format generated test cases
-                    generated_tests = []
-                    for idx, test_case in enumerate(ai_result['test_cases'], 1):
-                        generated_tests.append({
-                            'key': f"{story['story_key']}_AI_TC{idx:03d}",
-                            'title': test_case.get('title', f'Test Case {idx}'),
-                            'steps': test_case.get('steps', []),
-                            'generated_by': 'AI',
-                            'approved': False
-                        })
-
-                    st.session_state.ai_generated_tests = generated_tests
-                    st.session_state.ai_story = story
-                    st.session_state.ai_similar_stories = []
-                    st.session_state.ai_generation_method = 'scratch'
-
-                    st.success(f"Generated {len(generated_tests)} test cases from scratch!")
-                    st.rerun()
+            # Determine the similar stories/test cases context (if any) used for clarifying + generation
+            if clarify_method == 'similar':
+                if feature_decision == 'use_existing' and st.session_state.get('ai_feature_existing_stories'):
+                    context_stories = st.session_state.ai_feature_existing_stories
+                    context_tests = st.session_state.ai_feature_existing_tests
                 else:
-                    st.error(f"Generation failed: {ai_result.get('error')}")
+                    context_stories = st.session_state.get('ai_similar_stories', [])
+                    context_tests = []
+            else:
+                context_stories = []
+                context_tests = []
 
-            except Exception as e:
-                st.error(f"Error: {str(e)}")
-                st.exception(e)
+            # Step 1: fetch clarifying questions from the AI (once per generation attempt)
+            if 'ai_clarifying_questions' not in st.session_state:
+                from ai_test_generator import AITestGenerator
+                clarifier = AITestGenerator()
+                with st.spinner("Checking if anything needs clarification before generating..."):
+                    clarify_result = clarifier.generate_clarifying_questions(story, context_stories)
+                st.session_state.ai_clarifying_questions = clarify_result
+
+            clarify_result = st.session_state.ai_clarifying_questions
+
+            if clarify_result.get('success') and clarify_result.get('needs_clarification') and clarify_result.get('questions'):
+                st.markdown("---")
+                st.subheader("🤔 A Few Quick Questions Before Generating")
+                if clarify_result.get('reasoning'):
+                    st.caption(clarify_result['reasoning'])
+
+                with st.form("ai_clarify_form"):
+                    answers = {}
+                    for i, question in enumerate(clarify_result['questions']):
+                        answers[question] = st.text_input(question, key=f"ai_clarify_q_{i}")
+
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        submitted = st.form_submit_button("✅ Submit Answers & Generate", type="primary", use_container_width=True)
+                    with col2:
+                        skipped = st.form_submit_button("⏭️ Skip & Generate Anyway", use_container_width=True)
+
+                if submitted or skipped:
+                    st.session_state.ai_clarify_answers = answers if submitted else {}
+                    st.session_state.ai_clarify_ready = True
+                    st.rerun()
+            else:
+                st.session_state.ai_clarify_ready = True
+
+            # Step 2: run the actual generation once we have answers (or confirmed no questions needed)
+            if st.session_state.get('ai_clarify_ready'):
+                clarifications = st.session_state.get('ai_clarify_answers', {})
+                try:
+                    if clarify_method == 'similar':
+                        num_similar_p = clarify_params['num_similar']
+                        num_tests_p = clarify_params['num_tests']
+
+                        if feature_decision == 'use_existing' and st.session_state.get('ai_feature_existing_stories'):
+                            from ai_test_generator import AITestGenerator
+                            ai_generator = AITestGenerator()
+                            feature_stories = st.session_state.ai_feature_existing_stories
+                            feature_tests = st.session_state.ai_feature_existing_tests
+
+                            with st.spinner(f"Generating test cases using ALL {len(feature_stories)} stories and {len(feature_tests)} test cases from this feature..."):
+                                gen_result = ai_generator.generate_test_cases(
+                                    new_story=story,
+                                    similar_stories=feature_stories,
+                                    similar_test_cases=feature_tests,
+                                    num_test_cases=num_tests_p,
+                                    clarifications=clarifications,
+                                    use_full_context=True
+                                )
+
+                            if gen_result['success']:
+                                generated_tests = []
+                                for idx, test_case in enumerate(gen_result['test_cases'], 1):
+                                    generated_tests.append({
+                                        'key': f"{story['story_key']}_AI_TC{idx:03d}",
+                                        'title': test_case.get('title', f'Test Case {idx}'),
+                                        'steps': test_case.get('steps', []),
+                                        'generated_by': 'AI',
+                                        'approved': False
+                                    })
+
+                                st.session_state.ai_generated_tests = generated_tests
+                                st.session_state.ai_story = story
+                                st.session_state.ai_similar_stories = feature_stories
+                                st.session_state.ai_generation_method = 'similar'
+
+                                st.success(f"Generated {len(generated_tests)} test cases using existing feature data!")
+                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                                    st.session_state.pop(key, None)
+                                st.rerun()
+                            else:
+                                st.error(f"Generation failed: {gen_result.get('error', 'Unknown error')}")
+                        else:
+                            from ai_workflow import AITestGenerationWorkflow
+                            workflow = AITestGenerationWorkflow()
+
+                            with st.spinner("Generating test cases based on similar stories..."):
+                                result = workflow.generate_tests_for_story(
+                                    story_id=story['story_key'],
+                                    num_similar_stories=num_similar_p,
+                                    num_test_cases=num_tests_p,
+                                    clarifications=clarifications
+                                )
+
+                            if result['success']:
+                                st.session_state.ai_generated_tests = result['generated_tests']
+                                st.session_state.ai_story = result['story']
+                                st.session_state.ai_similar_stories = result['similar_stories']
+                                st.session_state.ai_generation_method = 'similar'
+
+                                st.success(f"Generated {len(result['generated_tests'])} test cases using similar stories!")
+                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                                    st.session_state.pop(key, None)
+                                st.rerun()
+                            else:
+                                error_msg = result.get('error', 'Unknown error')
+
+                                if "No test cases found for similar stories" in error_msg or "No test cases available in database" in error_msg:
+                                    st.error(error_msg)
+
+                                    st.markdown("---")
+                                    st.subheader("What Happened:")
+
+                                    st.info("""
+                                    The system found similar stories, but they don't have test cases to use as reference format.
+
+                                    The AI needs existing test cases from similar stories to learn the format and structure.
+                                    """)
+
+                                    st.markdown("---")
+                                    st.subheader("What to do next:")
+
+                                    col1, col2 = st.columns(2)
+
+                                    with col1:
+                                        st.markdown("### Option 1: Import Stories with Test Cases")
+                                        st.success("""
+                                        Recommended for high quality
+
+                                        Go to Import Story tab and import stories that have test cases.
+
+                                        Steps:
+                                        1. Enter a Story ID that has test cases (e.g., AGRDIG-3059)
+                                        2. Click Import Story
+                                        3. Verify it shows "Has Test Cases: Yes"
+                                        4. Come back to this tab and try again
+
+                                        Why: The AI will use those test cases as reference format to generate high-quality tests.
+                                        """)
+
+                                    with col2:
+                                        st.markdown("### Option 2: Generate from Scratch")
+                                        st.warning("""
+                                        Quick but lower quality
+
+                                        Use the Generate from Scratch button below instead.
+
+                                        Steps:
+                                        1. Scroll down to "Generate from Scratch" section
+                                        2. Set number of test cases
+                                        3. Click Generate from Scratch
+
+                                        Note: This generates without reference format, so quality may vary.
+                                        """)
+                                else:
+                                    st.error(f"Generation failed: {error_msg}")
+                    else:
+                        from ai_test_generator import AITestGenerator
+                        ai_generator = AITestGenerator()
+                        num_tests_p = clarify_params['num_tests']
+
+                        with st.spinner("Generating test cases from scratch..."):
+                            ai_result = ai_generator.generate_test_cases(
+                                new_story=story,
+                                similar_stories=[],
+                                similar_test_cases=[],
+                                num_test_cases=num_tests_p,
+                                clarifications=clarifications
+                            )
+
+                        if ai_result['success']:
+                            generated_tests = []
+                            for idx, test_case in enumerate(ai_result['test_cases'], 1):
+                                generated_tests.append({
+                                    'key': f"{story['story_key']}_AI_TC{idx:03d}",
+                                    'title': test_case.get('title', f'Test Case {idx}'),
+                                    'steps': test_case.get('steps', []),
+                                    'generated_by': 'AI',
+                                    'approved': False
+                                })
+
+                            st.session_state.ai_generated_tests = generated_tests
+                            st.session_state.ai_story = story
+                            st.session_state.ai_similar_stories = []
+                            st.session_state.ai_generation_method = 'scratch'
+
+                            st.success(f"Generated {len(generated_tests)} test cases from scratch!")
+                            for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                                st.session_state.pop(key, None)
+                            st.rerun()
+                        else:
+                            st.error(f"Generation failed: {ai_result.get('error')}")
+
+                except Exception as e:
+                    st.error(f"Error: {str(e)}")
+                    st.exception(e)
 
     # Step 5: Display Generated Tests
     if 'ai_generated_tests' in st.session_state and st.session_state.ai_generated_tests:
         st.markdown("---")
-        st.subheader("Step 5: Review and Approve Generated Tests")
+        st.subheader("Step 4: Review and Approve Generated Tests")
 
         # Show generation method info
         method = st.session_state.get('ai_generation_method', 'unknown')
@@ -2618,7 +2811,7 @@ def display_ai_test_generator_section():
         # Action buttons for approved tests
         st.markdown("---")
 
-        col1, col2, col3 = st.columns([2, 1, 1])
+        col1, col2, col3, col4 = st.columns([2, 1, 1, 1])
 
         with col1:
             st.info(f"{len(approved_tests)} of {len(st.session_state.ai_generated_tests)} test cases approved")
@@ -2629,6 +2822,15 @@ def display_ai_test_generator_section():
                 st.rerun()
 
         with col3:
+            save_to_chroma_clicked = st.button(
+                "💾 Save to ChromaDB",
+                type="primary",
+                use_container_width=True,
+                disabled=len(approved_tests) == 0,
+                help="Store approved test cases (and the story) in ChromaDB, tagged under the Feature if one was provided"
+            )
+
+        with col4:
             # Download Excel button
             if len(approved_tests) > 0:
                 # Generate Excel file
@@ -2690,6 +2892,76 @@ def display_ai_test_generator_section():
                     st.button("Download Excel", disabled=True, use_container_width=True, help=f"Error: {str(e)}")
             else:
                 st.button("Download Excel", disabled=True, use_container_width=True)
+
+        # Handle "Save to ChromaDB" — stores the story + approved test cases, tagged
+        # under the Feature (if a Feature Name was provided in Step 1).
+        if save_to_chroma_clicked and len(approved_tests) > 0:
+            try:
+                from chroma_storage import ChromaTestCaseStorage
+
+                chroma = ChromaTestCaseStorage()
+                ai_story = st.session_state.ai_story
+                story_key = ai_story['story_key']
+                project_key = story_key.split('-')[0] if '-' in story_key else ''
+                feature_name = st.session_state.get('ai_feature_name', '').strip()
+
+                feature_id = None
+                if feature_name:
+                    # Reuse an existing feature with this name under the project, else create one
+                    matching_feature = next(
+                        (f for f in chroma.get_features_by_project(project_key)
+                         if f.get('feature_name', '').lower() == feature_name.lower()),
+                        None
+                    )
+                    if matching_feature:
+                        feature_id = matching_feature.get('feature_id')
+                    else:
+                        import re as _re
+                        slug = _re.sub(r'[^a-z0-9]+', '-', feature_name.lower()).strip('-')
+                        feature_id = f"{project_key}-{slug}"
+                        chroma.store_feature(feature_id, project_key, feature_name)
+
+                tag_kwargs = {'project_key': project_key}
+                if feature_id:
+                    tag_kwargs['feature_id'] = feature_id
+                    tag_kwargs['feature_name'] = feature_name
+
+                chroma.store_story(
+                    story_key=story_key,
+                    summary=ai_story.get('title', ''),
+                    description=ai_story.get('description', ''),
+                    test_case_count=len(approved_tests),
+                    update_existing=True,
+                    acceptance_criteria=ai_story.get('acceptance_criteria', ''),
+                    **tag_kwargs
+                )
+
+                for tc_idx, test_case in enumerate(approved_tests, 1):
+                    test_key = test_case.get('key', f"{story_key}_AI_TC{tc_idx:03d}")
+                    chroma.store_test_case_with_steps(
+                        test_key=test_key,
+                        story_key=story_key,
+                        summary=test_case['title'],
+                        steps=test_case.get('steps', []),
+                        update_existing=True,
+                        **tag_kwargs
+                    )
+
+                if feature_id:
+                    chroma.update_feature_counts(feature_id)
+                    st.success(
+                        f"✅ Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB, "
+                        f"tagged under feature '{feature_name}'."
+                    )
+                else:
+                    st.success(
+                        f"✅ Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB "
+                        f"(no Feature Name was provided, so it wasn't tagged to a specific feature)."
+                    )
+
+            except Exception as e:
+                st.error(f"Error saving to ChromaDB: {str(e)}")
+                st.exception(e)
 
 
 if __name__ == "__main__":

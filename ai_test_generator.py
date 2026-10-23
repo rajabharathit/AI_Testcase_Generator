@@ -18,36 +18,155 @@ class AITestGenerator:
         try:
             self.client = AzureOpenAI(
                 azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
-                api_key=os.getenv("AZURE_OPENAI_API_KEY"),
+                api_key=os.getenv("AZURE_OPENAI_API_KEY") or os.getenv("AZURE_OPENAI_KEY"),
                 api_version=os.getenv("AZURE_OPENAI_API_VERSION"),
                 timeout=60.0,
                 max_retries=2
             )
-            self.deployment = os.getenv("AZURE_OPENAI_DEPLOYMENT_NAME", "gpt-4")
+            self.deployment = (
+                os.getenv("AZURE_OPENAI_DEPLOYMENT_NAME")
+                or os.getenv("AZURE_OPENAI_DEPLOYMENT")
+                or "gpt-4"
+            )
         except Exception as e:
             print(f"Error initializing Azure OpenAI client: {e}")
             raise
         
-    def generate_test_cases(self, 
+    def generate_clarifying_questions(self,
+                                     new_story: Dict,
+                                     similar_stories: Optional[List[Dict]] = None,
+                                     max_questions: int = 5) -> Dict:
+        """
+        Ask the AI to review the story and decide whether it needs more
+        information from the user before it can write good test cases.
+
+        Always checks for platform/device scope ambiguity (Web, Mobile App,
+        Kiosk, Tablet, ATM, etc.) in addition to other ambiguities.
+
+        Args:
+            new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
+            similar_stories: Optional list of similar stories for extra context
+            max_questions: Maximum number of clarifying questions to ask (default: 5)
+
+        Returns:
+            Dictionary:
+            {
+                'success': bool,
+                'needs_clarification': bool,
+                'questions': List[str],
+                'reasoning': str,
+                'error': str (only if success is False)
+            }
+        """
+        system_prompt = f"""You are an expert QA Engineer preparing to write test cases for a user story.
+
+Before writing test cases, review the story below and decide if you are missing any
+information that would materially change the test cases you write (for example:
+unclear acceptance criteria, missing input validation rules, unspecified error
+messages, ambiguous user roles/permissions, unclear data formats, missing edge-case
+behavior, etc.)
+
+Always specifically check for PLATFORM / DEVICE SCOPE ambiguity: if the story does not
+clearly state which platforms are in scope (e.g. Web, Mobile App - Android, Mobile App - iOS,
+Kiosk, Tablet, ATM, etc.), ask the user which platforms should be covered by the test cases
+(for example: "Should test cases cover mobile and kiosk as well, or only web?").
+Do not assume "Web only" unless the story explicitly says so.
+
+Only ask questions that are genuinely necessary. If the story is already clear enough
+to write solid test cases (including which platforms are in scope), do not invent questions.
+
+Ask at most {max_questions} questions, each short and specific enough for a human to
+answer in one or two sentences.
+
+Return ONLY a JSON object in this exact format:
+{{
+  "needs_clarification": true or false,
+  "reasoning": "brief explanation of why questions are (or are not) needed",
+  "questions": ["question 1", "question 2", ...]
+}}"""
+
+        similar_context = ""
+        if similar_stories:
+            similar_context = "\n\nSIMILAR STORIES (for context only):\n"
+            for story in similar_stories[:3]:
+                similar_context += f"- {story.get('story_key', 'N/A')}: {story.get('title', 'N/A')}\n"
+
+        user_prompt = f"""STORY TO REVIEW:
+Story ID: {new_story.get('story_key', 'N/A')}
+Title: {new_story.get('title', 'N/A')}
+
+Description:
+{new_story.get('description', 'N/A')}
+
+Acceptance Criteria:
+{new_story.get('acceptance_criteria', 'N/A')}
+{similar_context}
+"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.deployment,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.1,
+                max_completion_tokens=800,
+                response_format={"type": "json_object"}
+            )
+
+            content = response.choices[0].message.content
+            result = json.loads(content)
+
+            questions = result.get('questions', []) or []
+            questions = [q for q in questions if isinstance(q, str) and q.strip()][:max_questions]
+
+            return {
+                'success': True,
+                'needs_clarification': bool(result.get('needs_clarification', False)) and len(questions) > 0,
+                'questions': questions,
+                'reasoning': result.get('reasoning', '')
+            }
+
+        except Exception as e:
+            return {
+                'success': False,
+                'needs_clarification': False,
+                'questions': [],
+                'reasoning': '',
+                'error': str(e)
+            }
+
+    def generate_test_cases(self,
                           new_story: Dict,
                           similar_stories: List[Dict],
                           similar_test_cases: List[Dict],
-                          num_test_cases: int = 5) -> Dict:
+                          num_test_cases: int = 5,
+                          clarifications: Optional[Dict[str, str]] = None,
+                          use_full_context: bool = False) -> Dict:
         """
         Generate test cases for a new story based on similar stories
-        
+
         Args:
             new_story: Dictionary with story details (key, title, description, acceptance_criteria)
             similar_stories: List of similar stories from ChromaDB
             similar_test_cases: List of test cases from similar stories
             num_test_cases: Number of test cases to generate (default: 5)
-            
+            clarifications: Optional dict mapping clarifying question -> user's answer,
+                             used to resolve ambiguity (e.g. platform scope) before generation
+            use_full_context: If True, include ALL similar stories/test cases/steps in the
+                               prompt instead of the default top-3/2/3 sample. Use this when the
+                               caller has already scoped the stories/tests to a specific Feature,
+                               so the AI should see the complete feature context.
+
         Returns:
             Dictionary with generated test cases in standard format
         """
         # Build the prompt
         system_prompt = self._build_system_prompt()
-        user_prompt = self._build_user_prompt(new_story, similar_stories, similar_test_cases, num_test_cases)
+        user_prompt = self._build_user_prompt(new_story, similar_stories, similar_test_cases,
+                                               num_test_cases, clarifications,
+                                               use_full_context=use_full_context)
         
         # Call Azure OpenAI
         try:
@@ -118,13 +237,21 @@ Return a JSON object with a "test_cases" array. Each test case should have:
   ]
 }"""
 
-    def _build_user_prompt(self, 
+    def _build_user_prompt(self,
                           new_story: Dict,
                           similar_stories: List[Dict],
                           similar_test_cases: List[Dict],
-                          num_test_cases: int) -> str:
-        """Build the user prompt with story details and examples"""
-        
+                          num_test_cases: int,
+                          clarifications: Optional[Dict[str, str]] = None,
+                          use_full_context: bool = False) -> str:
+        """Build the user prompt with story details and examples.
+
+        By default, reference examples are capped (top 3 stories, 2 test cases per
+        story, first 3 steps each) to keep the prompt small. When use_full_context is
+        True (e.g. generating from an entire Feature's stories/test cases), these caps
+        are lifted so the AI sees everything.
+        """
+
         prompt = f"""Generate {num_test_cases} comprehensive test cases for the following new story:
 
 NEW STORY:
@@ -140,37 +267,58 @@ Acceptance Criteria:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 """
-        
+
+        # Add clarifications the user provided in response to AI's questions
+        if clarifications:
+            prompt += "\nCLARIFICATIONS FROM USER (use these to resolve ambiguity, e.g. platform scope):\n"
+            prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            for question, answer in clarifications.items():
+                if answer and answer.strip():
+                    prompt += f"Q: {question}\nA: {answer.strip()}\n\n"
+            prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+
         # Add similar stories as examples
         if similar_stories and similar_test_cases:
             prompt += "\nSIMILAR STORIES (for reference):\n"
             prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
             
-            for idx, story in enumerate(similar_stories[:3], 1):  # Limit to top 3 similar stories
+            # When use_full_context is True (Feature-scoped generation), include every
+            # story, every test case, every step, and the full description. Otherwise,
+            # cap to top 3 stories / 2 test cases per story / first 3 steps to keep the
+            # prompt small.
+            stories_to_use = similar_stories if use_full_context else similar_stories[:3]
+
+            for idx, story in enumerate(stories_to_use, 1):
                 story_key = story.get('story_key', 'N/A')
+                story_description = story.get('description', 'N/A')
                 prompt += f"\n📋 Similar Story {idx}:\n"
                 prompt += f"ID: {story_key}\n"
                 prompt += f"Title: {story.get('title', 'N/A')}\n"
-                prompt += f"Description: {story.get('description', 'N/A')[:200]}...\n\n"
-                
+                if use_full_context:
+                    prompt += f"Description: {story_description}\n\n"
+                else:
+                    prompt += f"Description: {story_description[:200]}...\n\n"
+
                 # Find test cases for this story
                 story_tests = [tc for tc in similar_test_cases if tc.get('story_key') == story_key]
-                
-                if story_tests:
+                tests_to_use = story_tests if use_full_context else story_tests[:2]
+
+                if tests_to_use:
                     prompt += f"Test Cases for this story:\n\n"
-                    for tc_idx, tc in enumerate(story_tests[:2], 1):  # Limit to 2 test cases per story
+                    for tc_idx, tc in enumerate(tests_to_use, 1):
                         prompt += f"  Test Case {tc_idx}: {tc.get('summary', 'N/A')}\n"
-                        
+
                         # Get steps
                         steps = tc.get('steps', [])
-                        if steps:
-                            for step in steps[:3]:  # Show first 3 steps
+                        steps_to_use = steps if use_full_context else steps[:3]
+                        if steps_to_use:
+                            for step in steps_to_use:
                                 prompt += f"    Step {step.get('Step', 0)}: {step.get('Action', 'N/A')}\n"
                                 if step.get('Data'):
                                     prompt += f"      Data: {step.get('Data', '')}\n"
                                 prompt += f"      Expected: {step.get('Expected Result', 'N/A')}\n"
                         prompt += "\n"
-                
+
                 prompt += "─" * 80 + "\n"
         
         prompt += """
