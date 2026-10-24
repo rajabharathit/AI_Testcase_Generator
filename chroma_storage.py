@@ -29,37 +29,37 @@ class ChromaTestCaseStorage:
         # These are multi-character patterns that appear when text is incorrectly decoded
         replacements = {
             # Bullet points - MOST COMMON ISSUE
-            'â€¢': '•',  # This is THE EXACT pattern you're seeing!
+            'â€¢': '•', # This is THE EXACT pattern you're seeing!
             '\u2022': '•',
             'â— ': '•',
             'â—\u008f': '•',
 
             # Dashes
-            'â€"': '—',  # Em dash
-            'â€"': '–',  # En dash
-            'â€"': '−',  # Minus
-            '\u2013': '–',  # En dash
-            '\u2014': '—',  # Em dash
-            '\u2212': '−',  # Minus
+            'â€"': '—', # Em dash
+            'â€"': '–', # En dash
+            'â€"': '−', # Minus
+            '\u2013': '–', # En dash
+            '\u2014': '—', # Em dash
+            '\u2212': '−', # Minus
 
             # Quotes
-            'â€˜': ''',  # Left single quote
-            'â€™': ''',  # Right single quote
-            'â€œ': '"',  # Left double quote
-            'â€': '"',   # Right double quote
-            '\u2018': ''',  # Left single quote
-            '\u2019': ''',  # Right single quote
-            '\u201c': '"',  # Left double quote
-            '\u201d': '"',  # Right double quote
+            'â€˜': ''', # Left single quote
+            'â€™': ''', # Right single quote
+            'â€œ': '"', # Left double quote
+            'â€': '"', # Right double quote
+            '\u2018': ''', # Left single quote
+            '\u2019': ''', # Right single quote
+            '\u201c': '"', # Left double quote
+            '\u201d': '"', # Right double quote
 
             # Ellipsis
             'â€¦': '…',
             '\u2026': '…',
 
             # Spaces
-            '\u00a0': ' ',  # Non-breaking space
-            '\xa0': ' ',    # Non-breaking space (another form)
-            '\u202f': ' ',  # Narrow no-break space
+            '\u00a0': ' ', # Non-breaking space
+            '\xa0': ' ', # Non-breaking space (another form)
+            '\u202f': ' ', # Narrow no-break space
 
             # Apostrophe variations
             'â€™': "'",
@@ -77,9 +77,9 @@ class ChromaTestCaseStorage:
             'Â': '',
 
             # Other common issues
-            '\u200b': '',  # Zero-width space
-            '\ufeff': '',  # BOM character
-            '\u00ad': '',  # Soft hyphen
+            '\u200b': '', # Zero-width space
+            '\ufeff': '', # BOM character
+            '\u00ad': '', # Soft hyphen
         }
 
         # Apply replacements - ORDER MATTERS! Do longer patterns first
@@ -94,7 +94,7 @@ class ChromaTestCaseStorage:
                     # Encode as Latin-1 then decode as UTF-8
                     text = text.encode('latin-1').decode('utf-8')
                 except (UnicodeDecodeError, UnicodeEncodeError):
-                    pass  # If it fails, keep the original
+                    pass # If it fails, keep the original
         except:
             pass
 
@@ -102,7 +102,7 @@ class ChromaTestCaseStorage:
         text = text.encode('utf-8', errors='ignore').decode('utf-8', errors='ignore')
 
         # Clean up multiple spaces but preserve newlines
-        text = re.sub(r'[ \t]+', ' ', text)  # Only clean spaces/tabs, not all whitespace
+        text = re.sub(r'[ \t]+', ' ', text) # Only clean spaces/tabs, not all whitespace
 
         return text.strip()
 
@@ -169,7 +169,7 @@ class ChromaTestCaseStorage:
         import time
 
         print(f"{'='*80}")
-        print(f"📦 Storing Story with Test Cases (Steps as JSON in metadata)")
+        print(f" Storing Story with Test Cases (Steps as JSON in metadata)")
 
         stats = {
             'story_added': 0,
@@ -181,16 +181,16 @@ class ChromaTestCaseStorage:
 
         # 1. Store Story
         if status_callback:
-            status_callback("📚 Storing Story...")
+            status_callback(" Storing Story...")
         if progress_callback:
             progress_callback(0.1)
 
-        print("📚 Storing Story... ", end='', flush=True)
+        print(" Storing Story... ", end='', flush=True)
         story_start = time.time()
         story_result = self.store_story(story_key, story_summary, story_description,
                                         len(test_cases_list), update_existing)
         story_time = time.time() - story_start
-        print(f"✓ ({story_time:.2f}s)")
+        print(f" ({story_time:.2f}s)")
 
         if story_result['action'] == 'added':
             stats['story_added'] = 1
@@ -202,9 +202,9 @@ class ChromaTestCaseStorage:
 
         # 2. Store Test Cases with steps as JSON
         if status_callback:
-            status_callback(f"📋 Storing {len(test_cases_list)} Test Cases with steps...")
+            status_callback(f" Storing {len(test_cases_list)} Test Cases with steps...")
 
-        print("📋 Storing Test Cases with Steps... ", end='', flush=True)
+        print(" Storing Test Cases with Steps... ", end='', flush=True)
         tc_start = time.time()
 
         for idx, test_case in enumerate(test_cases_list):
@@ -230,15 +230,15 @@ class ChromaTestCaseStorage:
                 progress_callback(progress)
 
         tc_time = time.time() - tc_start
-        print(f"✓ ({tc_time:.2f}s)")
+        print(f" ({tc_time:.2f}s)")
 
         total_time = story_time + tc_time
 
         print(f"\n{'='*80}")
-        print(f"✅ Storage Complete! (Total: {total_time:.2f}s)")
-        print(f"   Stories: {stats['story_added']} added, {stats['story_updated']} updated")
-        print(f"   Test Cases: {stats['test_cases_added']} added, {stats['test_cases_updated']} updated")
-        print(f"   Total Steps (stored as JSON): {stats['total_steps']}")
+        print(f" Storage Complete! (Total: {total_time:.2f}s)")
+        print(f" Stories: {stats['story_added']} added, {stats['story_updated']} updated")
+        print(f" Test Cases: {stats['test_cases_added']} added, {stats['test_cases_updated']} updated")
+        print(f" Total Steps (stored as JSON): {stats['total_steps']}")
         print(f"{'='*80}\n")
 
         return stats
@@ -267,7 +267,7 @@ class ChromaTestCaseStorage:
 
         # Check if acceptance_criteria is provided as a kwarg (from story import)
         if 'acceptance_criteria' in kwargs:
-            acceptance_criteria = kwargs.pop('acceptance_criteria')  # Remove from kwargs
+            acceptance_criteria = kwargs.pop('acceptance_criteria') # Remove from kwargs
             story_description = description
         elif "Description:" in description and "Acceptance Criteria:" in description:
             # Parse from combined description (from epic import)
@@ -290,7 +290,7 @@ class ChromaTestCaseStorage:
         # Metadata - store title, description, and acceptance criteria separately (full text, no truncation)
         metadata = {
             "story_key": story_key,
-            "title": summary,  # This is the story title
+            "title": summary, # This is the story title
             "description": story_description if story_description else "",
             "acceptance_criteria": acceptance_criteria if acceptance_criteria else "",
             "test_case_count": str(test_case_count),
@@ -369,10 +369,10 @@ class ChromaTestCaseStorage:
 
             # Format each step as a readable string
             steps_string += f"Step {step_num}:\n"
-            steps_string += f"  Action: {action}\n"
+            steps_string += f" Action: {action}\n"
             if data:
-                steps_string += f"  Data: {data}\n"
-            steps_string += f"  Expected Result: {expected}\n"
+                steps_string += f" Data: {data}\n"
+            steps_string += f" Expected Result: {expected}\n"
             steps_string += "\n"
 
         # Remove trailing newline
@@ -398,13 +398,13 @@ class ChromaTestCaseStorage:
         # Metadata - store steps as both string and JSON
         metadata = {
             "test_key": test_key,
-            "test_case_key": test_key,  # Also store as test_case_key for consistency
+            "test_case_key": test_key, # Also store as test_case_key for consistency
             "story_key": story_key,
-            "title": title,  # Add title
+            "title": title, # Add title
             "summary": summary,
             "step_count": str(len(steps)),
-            "steps_string": steps_string,  # ALL STEPS AS FORMATTED STRING!
-            "steps_json": steps_json,  # Also keep JSON for programmatic access
+            "steps_string": steps_string, # ALL STEPS AS FORMATTED STRING!
+            "steps_json": steps_json, # Also keep JSON for programmatic access
             "stored_at": datetime.now().isoformat()
         }
 
@@ -491,13 +491,13 @@ class ChromaTestCaseStorage:
                     test_cases.append({
                         'id': tc_id,
                         'test_key': metadata.get('test_key', ''),
-                        'test_case_key': metadata.get('test_case_key', ''),  # Add test_case_key
+                        'test_case_key': metadata.get('test_case_key', ''), # Add test_case_key
                         'story_key': metadata.get('story_key', ''),
-                        'title': self._clean_text(metadata.get('title', '')),  # Add title
+                        'title': self._clean_text(metadata.get('title', '')), # Add title
                         'summary': self._clean_text(metadata.get('summary', '')),
                         'step_count': metadata.get('step_count', '0'),
-                        'steps_string': steps_string,  # Formatted string
-                        'steps': steps  # Parsed steps list (for backward compatibility)
+                        'steps_string': steps_string, # Formatted string
+                        'steps': steps # Parsed steps list (for backward compatibility)
                     })
 
             return test_cases
@@ -554,11 +554,11 @@ class ChromaTestCaseStorage:
                     'test_key': metadata.get('test_key', ''),
                     'test_case_key': metadata.get('test_case_key', ''),
                     'story_key': metadata.get('story_key', ''),
-                    'title': metadata.get('title', ''),  # Add title
+                    'title': metadata.get('title', ''), # Add title
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
-                    'steps_string': steps_string,  # Formatted string
-                    'steps': steps  # Parsed steps list
+                    'steps_string': steps_string, # Formatted string
+                    'steps': steps # Parsed steps list
                 })
 
         return test_cases
@@ -604,11 +604,11 @@ class ChromaTestCaseStorage:
                     'test_key': metadata.get('test_key', ''),
                     'test_case_key': metadata.get('test_case_key', ''),
                     'story_key': metadata.get('story_key', ''),
-                    'title': metadata.get('title', ''),  # Add title
+                    'title': metadata.get('title', ''), # Add title
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
-                    'steps_string': steps_string,  # Formatted string
-                    'steps': steps  # Parsed steps list
+                    'steps_string': steps_string, # Formatted string
+                    'steps': steps # Parsed steps list
                 }
         except Exception as e:
             print(f"Error getting test case {test_key}: {e}")
@@ -638,7 +638,7 @@ class ChromaTestCaseStorage:
                 matches.append({
                     'story_key': metadata.get('story_key', ''),
                     'summary': metadata.get('summary', ''),
-                    'title': metadata.get('summary', ''),  # Alias for summary
+                    'title': metadata.get('summary', ''), # Alias for summary
                     'description': metadata.get('description', ''),
                     'test_case_count': metadata.get('test_case_count', '0'),
                     'similarity_score': 1 - distance
@@ -697,7 +697,7 @@ class ChromaTestCaseStorage:
                 metadata={"description": "Test Cases with steps as JSON in metadata"}
             )
 
-            print("✓ All collections cleared (Stories, Test Cases)")
+            print(" All collections cleared (Stories, Test Cases)")
         except Exception as e:
             print(f"Error clearing collections: {e}")
 
@@ -918,18 +918,21 @@ class ChromaTestCaseStorage:
             return []
 
     def get_stories_by_feature_name(self, feature_name: str) -> List[Dict]:
-        """Get all stories tagged with a specific feature_name (case-sensitive exact match
-        on the cleaned name). Useful when the caller only has a feature name, not an id."""
+        """Get all stories tagged with a specific feature_name (case-insensitive exact
+        match on the cleaned name). Useful when the caller only has a feature name,
+        not an id."""
         try:
-            cleaned_name = self._clean_text(feature_name)
-            results = self.stories.get(
-                where={"feature_name": cleaned_name},
-                include=['metadatas']
-            )
+            cleaned_name = self._clean_text(feature_name).lower()
+            if not cleaned_name:
+                return []
+
+            results = self.stories.get(include=['metadatas'])
 
             stories = []
             if results and results['metadatas']:
                 for metadata in results['metadatas']:
+                    if metadata.get('feature_name', '').lower()!= cleaned_name:
+                        continue
                     test_count = int(metadata.get('test_case_count', 0))
                     story_data = dict(metadata)
                     story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
@@ -941,17 +944,20 @@ class ChromaTestCaseStorage:
             return []
 
     def get_test_cases_by_feature_name(self, feature_name: str) -> List[Dict]:
-        """Get all test cases tagged with a specific feature_name, with steps parsed"""
+        """Get all test cases tagged with a specific feature_name (case-insensitive
+        exact match), with steps parsed"""
         try:
-            cleaned_name = self._clean_text(feature_name)
-            results = self.test_cases.get(
-                where={"feature_name": cleaned_name},
-                include=['metadatas']
-            )
+            cleaned_name = self._clean_text(feature_name).lower()
+            if not cleaned_name:
+                return []
+
+            results = self.test_cases.get(include=['metadatas'])
 
             test_cases = []
             if results and results['metadatas']:
                 for metadata in results['metadatas']:
+                    if metadata.get('feature_name', '').lower()!= cleaned_name:
+                        continue
                     steps_json = metadata.get('steps_json', '[]')
                     try:
                         steps = json.loads(steps_json) if steps_json else []
@@ -1225,10 +1231,10 @@ class ChromaTestCaseStorage:
             expected = step.get('Expected Result', '')
 
             step_text = f"Step {step_num}:\n"
-            step_text += f"  Action: {action}\n"
+            step_text += f" Action: {action}\n"
             if data:
-                step_text += f"  Data: {data}\n"
-            step_text += f"  Expected Result: {expected}\n"
+                step_text += f" Data: {data}\n"
+            step_text += f" Expected Result: {expected}\n"
             formatted.append(step_text)
 
         return "\n".join(formatted)

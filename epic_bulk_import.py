@@ -60,12 +60,12 @@ class EpicBulkImportWorkflow:
             'test_cases_imported': 0,
             'errors': [],
             'started_at': datetime.now().isoformat(),
-            'unique_test_keys': set()  # Track unique test cases to avoid counting duplicates
+            'unique_test_keys': set() # Track unique test cases to avoid counting duplicates
         }
         
         try:
             # Create import record
-            self._update_status(status_callback, "🔍 Fetching epic details...")
+            self._update_status(status_callback, " Fetching epic details...")
             self.chroma_storage.create_import_record(import_id, epic_key)
             
             # Step 1: Get epic details
@@ -85,13 +85,13 @@ class EpicBulkImportWorkflow:
             total_stories = len(stories)
             total_tests = 0
 
-            print(f"\n📊 Epic {epic_key}: Found {total_stories} stories")
+            print(f"\n Epic {epic_key}: Found {total_stories} stories")
             if stories and len(stories) > 0:
                 first_story = stories[0]
-                print(f"   First story sample: {first_story.get('key', 'NO KEY FOUND')}")
-                print(f"   Story has 'fields': {'fields' in first_story}")
+                print(f" First story sample: {first_story.get('key', 'NO KEY FOUND')}")
+                print(f" Story has 'fields': {'fields' in first_story}")
                 if 'fields' not in first_story:
-                    print(f"   Story structure: {list(first_story.keys())}")
+                    print(f" Story structure: {list(first_story.keys())}")
 
             if total_stories == 0:
                 error_msg = f"No stories found in epic {epic_key}"
@@ -106,7 +106,7 @@ class EpicBulkImportWorkflow:
 
             self._update_status(
                 status_callback,
-                f"📋 Processing {total_stories} stories..."
+                f" Processing {total_stories} stories..."
             )
             
             for idx, story in enumerate(stories):
@@ -145,7 +145,7 @@ class EpicBulkImportWorkflow:
                 except Exception as e:
                     error_msg = f"Error processing story {idx+1}: {str(e)}"
                     result['errors'].append(error_msg)
-                    print(f"❌ {error_msg}")
+                    print(f" {error_msg}")
                     import traceback
                     traceback.print_exc()
             
@@ -179,7 +179,7 @@ class EpicBulkImportWorkflow:
 
             self._update_status(
                 status_callback,
-                f"✅ Import complete! {result['stories_imported']} stories, {result['test_cases_imported']} tests"
+                f" Import complete! {result['stories_imported']} stories, {result['test_cases_imported']} tests"
             )
 
             return result
@@ -247,7 +247,7 @@ class EpicBulkImportWorkflow:
             story_key=story_key,
             summary=summary,
             description=full_description,
-            test_case_count=0,  # Will update later
+            test_case_count=0, # Will update later
             update_existing=True,
             status=fields.get('status', {}).get('name', ''),
             priority=fields.get('priority', {}).get('name', ''),
@@ -276,7 +276,7 @@ class EpicBulkImportWorkflow:
                         story_key=story_key,
                         title=test_details['title'],
                         steps=test_details['steps'],
-                        test_execution_id='',  # No specific execution
+                        test_execution_id='', # No specific execution
                         status='TODO',
                         **tag_kwargs
                     )
@@ -334,7 +334,7 @@ class EpicBulkImportWorkflow:
                     **tag_kwargs
                 )
 
-            print(f"   ✅ Story {story_key}: {test_count} test cases imported")
+            print(f" Story {story_key}: {test_count} test cases imported")
 
         except Exception as e:
             print(f"Warning: Could not fetch Xray test cases for {story_key}: {e}")
@@ -347,7 +347,7 @@ class EpicBulkImportWorkflow:
 
         # Known AC field IDs from different Jira instances
         known_ac_fields = [
-            'customfield_10091',  # Common AC field
+            'customfield_10091', # Common AC field
             'customfield_10092',
             'customfield_10093',
             'Acceptance Criteria',
@@ -362,15 +362,15 @@ class EpicBulkImportWorkflow:
                     if isinstance(value, dict) and value.get('type') == 'doc':
                         parsed = parse_adf_to_text(value)
                         if parsed and len(parsed.strip()) > 5:
-                            print(f"   ✅ Found AC in field: {field_id}")
+                            print(f" Found AC in field: {field_id}")
                             return parsed
                     elif isinstance(value, str) and len(value.strip()) > 5:
-                        print(f"   ✅ Found AC in field: {field_id} (string)")
+                        print(f" Found AC in field: {field_id} (string)")
                         return value
 
         # Method 2: Search for any custom field with "criteria" or "acceptance" in the name
         # First, we need to check all custom fields with ADF content
-        skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"]  # Skip epic link
+        skip_fields = ["attachment", "customfield_10223", "description", "customfield_10014"] # Skip epic link
         potential_ac_fields = []
 
         for key in fields.keys():
@@ -403,7 +403,7 @@ class EpicBulkImportWorkflow:
         if potential_ac_fields:
             # Sort by priority first, then length
             potential_ac_fields.sort(key=lambda x: (x['priority'], x['length']), reverse=True)
-            print(f"   ✅ Found AC in field: {potential_ac_fields[0]['field_name']} (auto-detected)")
+            print(f" Found AC in field: {potential_ac_fields[0]['field_name']} (auto-detected)")
             return potential_ac_fields[0]['parsed']
 
         return ""

@@ -53,36 +53,47 @@ class AITestGenerator:
             {
                 'success': bool,
                 'needs_clarification': bool,
-                'questions': List[str],
+                'questions': List[{'question': str, 'options': List[str]}],
                 'reasoning': str,
                 'error': str (only if success is False)
             }
         """
         system_prompt = f"""You are an expert QA Engineer preparing to write test cases for a user story.
 
-Before writing test cases, review the story below and decide if you are missing any
+Before writing test cases, review the story below and decide if you are genuinely missing
 information that would materially change the test cases you write (for example:
 unclear acceptance criteria, missing input validation rules, unspecified error
 messages, ambiguous user roles/permissions, unclear data formats, missing edge-case
-behavior, etc.)
+behavior, unclear platform/device scope, etc.)
 
-Always specifically check for PLATFORM / DEVICE SCOPE ambiguity: if the story does not
-clearly state which platforms are in scope (e.g. Web, Mobile App - Android, Mobile App - iOS,
-Kiosk, Tablet, ATM, etc.), ask the user which platforms should be covered by the test cases
-(for example: "Should test cases cover mobile and kiosk as well, or only web?").
-Do not assume "Web only" unless the story explicitly says so.
+Only ask a question if the ambiguity would actually change what you write and you
+cannot reasonably infer the answer from the story, its description, acceptance
+criteria, or the similar stories provided. If the story is already clear enough to
+write solid test cases, set "needs_clarification" to false and return an empty
+questions list - do not invent questions just to have something to ask, and do not
+ask about platform/device scope unless the story is genuinely ambiguous about it.
 
-Only ask questions that are genuinely necessary. If the story is already clear enough
-to write solid test cases (including which platforms are in scope), do not invent questions.
+If (and only if) you do have genuine doubts, ask at most {max_questions} questions.
+Keep each question SHORT and CLEAR:
+- One single sentence, under 20 words.
+- Plain, simple language - no jargon, no parenthetical examples, no sub-clauses.
+- Ask about exactly ONE thing per question. If you have multiple doubts, split them
+  into separate questions instead of combining them with "and"/commas.
+- A busy reader should be able to read and answer it in a few seconds.
 
-Ask at most {max_questions} questions, each short and specific enough for a human to
-answer in one or two sentences.
+For each question, if there are reasonable discrete choices the user could pick from
+(for example platforms, user roles, yes/no, specific formats), include them as a short
+"options" list so the user can pick one quickly instead of typing. If a question is
+open-ended and has no sensible fixed choices, leave "options" as an empty list.
 
 Return ONLY a JSON object in this exact format:
 {{
   "needs_clarification": true or false,
   "reasoning": "brief explanation of why questions are (or are not) needed",
-  "questions": ["question 1", "question 2", ...]
+  "questions": [
+    {{"question": "question text", "options": ["option 1", "option 2", ...]}},
+    ...
+  ]
 }}"""
 
         similar_context = ""
@@ -118,8 +129,16 @@ Acceptance Criteria:
             content = response.choices[0].message.content
             result = json.loads(content)
 
-            questions = result.get('questions', []) or []
-            questions = [q for q in questions if isinstance(q, str) and q.strip()][:max_questions]
+            raw_questions = result.get('questions', []) or []
+            questions = []
+            for q in raw_questions:
+                if isinstance(q, str) and q.strip():
+                    questions.append({'question': q.strip(), 'options': []})
+                elif isinstance(q, dict) and isinstance(q.get('question'), str) and q.get('question').strip():
+                    options = q.get('options', []) or []
+                    options = [o for o in options if isinstance(o, str) and o.strip()]
+                    questions.append({'question': q['question'].strip(), 'options': options})
+            questions = questions[:max_questions]
 
             return {
                 'success': True,
@@ -291,7 +310,7 @@ Acceptance Criteria:
             for idx, story in enumerate(stories_to_use, 1):
                 story_key = story.get('story_key', 'N/A')
                 story_description = story.get('description', 'N/A')
-                prompt += f"\n📋 Similar Story {idx}:\n"
+                prompt += f"\n Similar Story {idx}:\n"
                 prompt += f"ID: {story_key}\n"
                 prompt += f"Title: {story.get('title', 'N/A')}\n"
                 if use_full_context:
@@ -306,17 +325,17 @@ Acceptance Criteria:
                 if tests_to_use:
                     prompt += f"Test Cases for this story:\n\n"
                     for tc_idx, tc in enumerate(tests_to_use, 1):
-                        prompt += f"  Test Case {tc_idx}: {tc.get('summary', 'N/A')}\n"
+                        prompt += f" Test Case {tc_idx}: {tc.get('summary', 'N/A')}\n"
 
                         # Get steps
                         steps = tc.get('steps', [])
                         steps_to_use = steps if use_full_context else steps[:3]
                         if steps_to_use:
                             for step in steps_to_use:
-                                prompt += f"    Step {step.get('Step', 0)}: {step.get('Action', 'N/A')}\n"
+                                prompt += f" Step {step.get('Step', 0)}: {step.get('Action', 'N/A')}\n"
                                 if step.get('Data'):
-                                    prompt += f"      Data: {step.get('Data', '')}\n"
-                                prompt += f"      Expected: {step.get('Expected Result', 'N/A')}\n"
+                                    prompt += f" Data: {step.get('Data', '')}\n"
+                                prompt += f" Expected: {step.get('Expected Result', 'N/A')}\n"
                         prompt += "\n"
 
                 prompt += "─" * 80 + "\n"
@@ -372,7 +391,7 @@ if __name__ == "__main__":
     result = generator.generate_test_cases(test_story, similar_stories, similar_test_cases)
     
     if result['success']:
-        print(f"✅ Generated {len(result['test_cases'])} test cases")
+        print(f" Generated {len(result['test_cases'])} test cases")
         print(f"Tokens used: {result['total_tokens']}")
     else:
-        print(f"❌ Error: {result['error']}")
+        print(f" Error: {result['error']}")

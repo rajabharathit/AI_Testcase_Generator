@@ -74,10 +74,10 @@ class AITestGenerationWorkflow:
         try:
             # Step 1: Fetch story from Jira
             print(f"\n{'='*80}")
-            print(f"🚀 AI Test Case Generation Workflow")
+            print(f" AI Test Case Generation Workflow")
             print(f"{'='*80}\n")
             
-            print("📖 Step 1: Fetching story from Jira...")
+            print(" Step 1: Fetching story from Jira...")
             story_data = self.jira_service.get_issue(story_id)
             
             if not story_data:
@@ -103,10 +103,10 @@ class AITestGenerationWorkflow:
                 'status': 'success',
                 'details': f"Fetched story: {story['title']}"
             })
-            print(f"   ✅ Story fetched: {story['title']}\n")
+            print(f" Story fetched: {story['title']}\n")
             
             # Step 2: Store story in ChromaDB
-            print("💾 Step 2: Storing story in ChromaDB...")
+            print(" Step 2: Storing story in ChromaDB...")
             self.chroma_storage.store_story(
                 story_key=story['story_key'],
                 summary=story['title'],
@@ -120,10 +120,10 @@ class AITestGenerationWorkflow:
                 'status': 'success',
                 'details': 'Story stored in ChromaDB'
             })
-            print(f"   ✅ Story stored in ChromaDB\n")
+            print(f" Story stored in ChromaDB\n")
             
             # Step 3: Find similar stories using vector search
-            print(f"🔍 Step 3: Finding {num_similar_stories} similar stories...")
+            print(f" Step 3: Finding {num_similar_stories} similar stories...")
             search_query = f"{story['title']} {story['description']}"
             similar_stories = self.chroma_storage.search_similar_stories(
                 search_query,
@@ -137,16 +137,16 @@ class AITestGenerationWorkflow:
                 'status': 'success',
                 'details': f"Found {len(similar_stories)} similar stories"
             })
-            print(f"   ✅ Found {len(similar_stories)} similar stories\n")
+            print(f" Found {len(similar_stories)} similar stories\n")
             
             if similar_stories:
                 for idx, sim_story in enumerate(similar_stories[:3], 1):
                     similarity_score = sim_story.get('similarity_score', 0) * 100
-                    print(f"      {idx}. {sim_story.get('story_key')}: {sim_story.get('title', 'N/A')[:60]}... (Similarity: {similarity_score:.1f}%)")
+                    print(f" {idx}. {sim_story.get('story_key')}: {sim_story.get('title', 'N/A')[:60]}... (Similarity: {similarity_score:.1f}%)")
                 print()
             
             # Step 4: Retrieve test cases from similar stories
-            print("📋 Step 4: Retrieving test cases from similar stories...")
+            print(" Step 4: Retrieving test cases from similar stories...")
             similar_test_cases = []
             stories_with_tests = []
 
@@ -165,9 +165,9 @@ class AITestGenerationWorkflow:
                     'status': 'failed',
                     'details': f'Found {len(similar_stories)} similar stories, but none have test cases'
                 })
-                print(f"   ❌ Similar stories found, but no test cases available\n")
-                print(f"   💡 Tip: The similar stories need to have test cases as reference format\n")
-                print(f"   💡 Import stories with test cases first, or use 'Generate from Scratch' option\n")
+                print(f" Similar stories found, but no test cases available\n")
+                print(f" Tip: The similar stories need to have test cases as reference format\n")
+                print(f" Import stories with test cases first, or use 'Generate from Scratch' option\n")
                 return result
 
             result['workflow_steps'].append({
@@ -176,21 +176,21 @@ class AITestGenerationWorkflow:
                 'status': 'success',
                 'details': f"Retrieved {len(similar_test_cases)} test cases from {len(stories_with_tests)} similar stories"
             })
-            print(f"   ✅ Retrieved {len(similar_test_cases)} test cases from {len(stories_with_tests)} similar stories\n")
+            print(f" Retrieved {len(similar_test_cases)} test cases from {len(stories_with_tests)} similar stories\n")
 
             # Show which similar stories had test cases
             if stories_with_tests:
-                print(f"   📋 Stories with test cases:")
+                print(f" Stories with test cases:")
                 for story_key in stories_with_tests[:3]:
-                    print(f"      - {story_key}")
+                    print(f" - {story_key}")
                 if len(stories_with_tests) > 3:
-                    print(f"      ... and {len(stories_with_tests) - 3} more")
+                    print(f"... and {len(stories_with_tests) - 3} more")
                 print()
             
             # Step 5: Generate test cases using AI
-            print(f"🤖 Step 5: Generating {num_test_cases} test cases using AI...")
-            print(f"   Model: {self.ai_generator.deployment}")
-            print(f"   Provider: Azure OpenAI\n")
+            print(f" Step 5: Generating {num_test_cases} test cases using AI...")
+            print(f" Model: {self.ai_generator.deployment}")
+            print(f" Provider: Azure OpenAI\n")
             
             ai_result = self.ai_generator.generate_test_cases(
                 new_story=story,
@@ -231,13 +231,13 @@ class AITestGenerationWorkflow:
                 'details': f"Generated {len(generated_tests)} test cases using {ai_result.get('total_tokens')} tokens"
             })
             
-            print(f"   ✅ Generated {len(generated_tests)} test cases")
-            print(f"   📊 Tokens used: {ai_result.get('total_tokens')}\n")
+            print(f" Generated {len(generated_tests)} test cases")
+            print(f" Tokens used: {ai_result.get('total_tokens')}\n")
             
             result['success'] = True
             
             print(f"{'='*80}")
-            print(f"✅ Workflow Complete!")
+            print(f" Workflow Complete!")
             print(f"{'='*80}\n")
             
             return result
@@ -250,7 +250,7 @@ class AITestGenerationWorkflow:
                 'status': 'failed',
                 'details': str(e)
             })
-            print(f"\n❌ Error: {e}\n")
+            print(f"\n Error: {e}\n")
             return result
     
     def store_approved_tests(self, story_key: str, approved_tests: List[Dict]) -> Dict:
@@ -265,19 +265,19 @@ class AITestGenerationWorkflow:
             Dictionary with storage statistics
         """
         print(f"\n{'='*80}")
-        print(f"💾 Storing Approved Test Cases")
+        print(f" Storing Approved Test Cases")
         print(f"{'='*80}\n")
         
         result = self.chroma_storage.store_complete_story_with_tests(
             story_key=story_key,
-            story_summary="",  # Story already exists
+            story_summary="", # Story already exists
             story_description="",
             test_cases_list=approved_tests,
             update_existing=True
         )
         
-        print(f"\n✅ Stored {result.get('test_cases_added', 0)} test cases")
-        print(f"   Total steps: {result.get('total_steps', 0)}\n")
+        print(f"\n Stored {result.get('test_cases_added', 0)} test cases")
+        print(f" Total steps: {result.get('total_steps', 0)}\n")
         
         return result
     
@@ -297,7 +297,7 @@ class AITestGenerationWorkflow:
 
         # Known AC field IDs from different Jira instances
         known_ac_fields = [
-            'customfield_10091',  # Common AC field
+            'customfield_10091', # Common AC field
             'customfield_10092',
             'customfield_10093',
             'customfield_10050',
@@ -366,9 +366,9 @@ if __name__ == "__main__":
     )
     
     if result['success']:
-        print("\n📋 Generated Test Cases:")
+        print("\n Generated Test Cases:")
         for test in result['generated_tests']:
-            print(f"\n  • {test['title']}")
-            print(f"    Steps: {len(test['steps'])}")
+            print(f"\n • {test['title']}")
+            print(f" Steps: {len(test['steps'])}")
     else:
-        print(f"\n❌ Failed: {result['error']}")
+        print(f"\n Failed: {result['error']}")

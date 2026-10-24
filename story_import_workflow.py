@@ -20,7 +20,7 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
     if not isinstance(adf_content, dict):
         return str(adf_content)
 
-    if adf_content.get("type") != "doc" and "content" not in adf_content:
+    if adf_content.get("type")!= "doc" and "content" not in adf_content:
         if "text" in adf_content:
             return str(adf_content.get("text"))
         return str(adf_content)
@@ -51,11 +51,11 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
         elif node_type == "listItem":
             for child in content:
                 item_text = parse_node(child, level + 1)
-                result += f"  • {item_text.strip()}\n"
+                result += f" • {item_text.strip()}\n"
         elif node_type == "orderedList":
             for idx, child in enumerate(content, 1):
                 item_text = parse_node(child, level + 1)
-                result += f"  {idx}. {item_text.strip()}\n"
+                result += f" {idx}. {item_text.strip()}\n"
         elif node_type == "taskList":
             for child in content:
                 result += parse_node(child, level)
@@ -141,14 +141,14 @@ class StoryImportWorkflow:
             acceptance_criteria = self._extract_acceptance_criteria(fields)
 
             # Debug logging
-            print(f"\n📋 Story Import: {story_key}", flush=True)
-            print(f"   Summary: {summary[:50]}...", flush=True)
-            print(f"   Description length: {len(description)}", flush=True)
-            print(f"   Acceptance Criteria length: {len(acceptance_criteria)}", flush=True)
+            print(f"\n Story Import: {story_key}", flush=True)
+            print(f" Summary: {summary[:50]}...", flush=True)
+            print(f" Description length: {len(description)}", flush=True)
+            print(f" Acceptance Criteria length: {len(acceptance_criteria)}", flush=True)
             if acceptance_criteria:
-                print(f"   AC Preview: {acceptance_criteria[:100]}...", flush=True)
+                print(f" AC Preview: {acceptance_criteria[:100]}...", flush=True)
             else:
-                print(f"   ⚠️  No Acceptance Criteria found!", flush=True)
+                print(f" No Acceptance Criteria found!", flush=True)
 
             # Extract epic key if exists
             epic_key = None
@@ -177,7 +177,7 @@ class StoryImportWorkflow:
                             'key': test_details['key'],
                             'title': test_details['title'],
                             'steps': test_details['steps'],
-                            'test_execution_key': ''  # No specific execution
+                            'test_execution_key': '' # No specific execution
                         })
                     except Exception as e:
                         result['errors'].append(f"Failed to fetch test {test_key}: {str(e)}")
@@ -289,7 +289,7 @@ class StoryImportWorkflow:
         """Extract acceptance criteria from Jira fields"""
         # Known AC field IDs from different Jira instances
         known_ac_fields = [
-            'customfield_10091',  # Common AC field
+            'customfield_10091', # Common AC field
             'customfield_10092',
             'customfield_10093',
             'customfield_10050',
@@ -305,10 +305,10 @@ class StoryImportWorkflow:
                     if isinstance(value, dict) and value.get('type') == 'doc':
                         parsed = parse_adf_to_text(value)
                         if parsed and len(parsed.strip()) > 5:
-                            print(f"   ✅ Found AC in field: {field_id} (ADF, {len(parsed)} chars)", flush=True)
+                            print(f" Found AC in field: {field_id} (ADF, {len(parsed)} chars)", flush=True)
                             return parsed
                     elif isinstance(value, str) and len(value.strip()) > 5:
-                        print(f"   ✅ Found AC in field: {field_id} (string, {len(value)} chars)", flush=True)
+                        print(f" Found AC in field: {field_id} (string, {len(value)} chars)", flush=True)
                         return value
 
         # Method 2: Search for any custom field with ADF content

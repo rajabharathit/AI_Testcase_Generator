@@ -49,7 +49,7 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
         return str(adf_content)
 
     # Check if it's already a valid ADF document
-    if adf_content.get("type") != "doc" and "content" not in adf_content:
+    if adf_content.get("type")!= "doc" and "content" not in adf_content:
         # Try to extract meaningful text from unknown structure
         if "text" in adf_content:
             return str(adf_content.get("text"))
@@ -125,7 +125,7 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
             item_text = ""
             for child in content:
                 item_text += parse_node(child, level + 1)
-            indent = "  " * level
+            indent = " " * level
             # Use numbered list if list_index provided, otherwise bullet
             if list_index is not None:
                 result += f"{indent}{list_index}. {item_text.strip()}\n"
@@ -188,8 +188,8 @@ def parse_adf_to_text(adf_content: Dict[str, Any]) -> str:
             for child in content:
                 panel_text += parse_node(child, level)
             # Add emoji based on panel type
-            panel_emoji = {"info": "ℹ️", "note": "📝", "warning": "⚠️", "error": "❌", "success": "✅"}
-            emoji = panel_emoji.get(panel_type, "📌")
+            panel_emoji = {"info": "", "note": "", "warning": "", "error": "", "success": ""}
+            emoji = panel_emoji.get(panel_type, "")
             result += f"{emoji} {panel_text.strip()}\n\n"
 
         elif node_type == "expand":
@@ -295,8 +295,8 @@ def display_sprint_section(jira_service: JiraService):
         )
     
     with col2:
-        st.write("")  # Spacing
-        st.write("")  # Spacing
+        st.write("") # Spacing
+        st.write("") # Spacing
         fetch_sprint = st.button("Fetch Sprint Stories", type="primary")
     
     if fetch_sprint and sprint_id:
@@ -417,8 +417,8 @@ def display_issue_details_section(jira_service: JiraService):
         )
 
     with col2:
-        st.write("")  # Spacing
-        st.write("")  # Spacing
+        st.write("") # Spacing
+        st.write("") # Spacing
         fetch_issue = st.button("Fetch Story Details", type="primary")
 
     if fetch_issue and issue_key:
@@ -432,7 +432,7 @@ def display_issue_details_section(jira_service: JiraService):
                     # Fetch all fields to ensure we get custom fields like acceptance criteria
                     issue_data = jira_service.get_issue(
                         issue_key,
-                        fields=None,  # None means fetch all fields
+                        fields=None, # None means fetch all fields
                         expand=["renderedFields"]
                     )
                     st.session_state.selected_issue = issue_data
@@ -458,10 +458,10 @@ def display_issue_details_section(jira_service: JiraService):
             st.subheader(f"{issue.get('key', '')} - {fields.get('summary', '')}")
         with col2:
             status_name = (fields.get("status") or {}).get("name", "")
-            st.markdown(f"**Status:** :blue[{status_name}]")
+            st.markdown(f"**Status:**:blue[{status_name}]")
         with col3:
             priority_name = (fields.get("priority") or {}).get("name", "N/A")
-            st.markdown(f"**Priority:** :orange[{priority_name}]")
+            st.markdown(f"**Priority:**:orange[{priority_name}]")
 
         st.divider()
 
@@ -506,7 +506,7 @@ def display_issue_details_section(jira_service: JiraService):
 
         # Known AC field IDs from different Jira instances
         known_ac_fields = [
-            'customfield_10091',  # Common AC field
+            'customfield_10091', # Common AC field
             'customfield_10092',
             'customfield_10093',
             'customfield_10050',
@@ -578,10 +578,10 @@ def display_issue_details_section(jira_service: JiraService):
         # Debug: Show what field was found (only in debug mode)
         # Uncomment this section if you need to debug field detection
         # if ac_field_name:
-        #     with st.expander("Debug: Field Information", expanded=False):
-        #         st.write(f"**Field Name:** `{ac_field_name}`")
-        #         st.write(f"**Has Rendered Version:** {acceptance_criteria_rendered is not None}")
-        #         st.write(f"**Has Raw Version:** {acceptance_criteria is not None}")
+        # with st.expander("Debug: Field Information", expanded=False):
+        # st.write(f"**Field Name:** `{ac_field_name}`")
+        # st.write(f"**Has Rendered Version:** {acceptance_criteria_rendered is not None}")
+        # st.write(f"**Has Raw Version:** {acceptance_criteria is not None}")
         # Display acceptance criteria
         has_criteria = False
 
@@ -785,7 +785,7 @@ def display_xray_test_cases_section():
                         # Display found test executions
                         st.info(f"Found {len(test_executions)} Test Execution(s):")
                         for te in test_executions:
-                            st.write(f"  - {te['key']} - {te['summary']}")
+                            st.write(f" - {te['key']} - {te['summary']}")
 
                         # Step 3: Fetch test cases from the first test execution
                         test_execution_id = test_executions[0]['key']
@@ -822,7 +822,7 @@ def display_xray_test_cases_section():
                                 progress_bar.empty()
                                 status_text.empty()
 
-                                st.success(f"✅ Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
+                                st.success(f" Successfully fetched {len(test_cases)} test cases from Test Execution {test_execution_id}")
 
                                 # Store in session state (including story details)
                                 st.session_state.xray_test_cases = test_cases
@@ -897,7 +897,7 @@ def display_xray_test_cases_section():
                                 st.warning(f"No test cases found in Test Execution {test_execution_id}")
 
             except Exception as e:
-                st.error(f"❌ Error: {str(e)}")
+                st.error(f" Error: {str(e)}")
                 import traceback
                 with st.expander("Error Details"):
                     st.code(traceback.format_exc())
@@ -912,7 +912,7 @@ def display_xray_test_cases_section():
         # Display story information if available
         if story_id:
             st.markdown("---")
-            st.subheader(f"📖 Story: {story_id}")
+            st.subheader(f" Story: {story_id}")
             st.write(f"**{story_summary}**")
 
         # Summary metrics
@@ -930,7 +930,7 @@ def display_xray_test_cases_section():
             st.metric("Total Steps", total_steps)
 
         with col4:
-            st.markdown("&nbsp;", unsafe_allow_html=True)  # Spacing
+            st.markdown("&nbsp;", unsafe_allow_html=True) # Spacing
             # Create a button-styled link that opens in new tab
             st.markdown(
                 """
@@ -948,7 +948,7 @@ def display_xray_test_cases_section():
                     font-size: 1rem;
                     transition: all 0.3s;
                 ">
-                    📊 View ChromaDB
+                     View ChromaDB
                 </a>
                 """,
                 unsafe_allow_html=True
@@ -976,7 +976,7 @@ def display_xray_test_cases_section():
 
         # Generate Excel file once and store in session state
         # Only generate if not already generated for this test execution
-        if 'xray_excel_data' not in st.session_state or st.session_state.get('xray_excel_exec_id') != test_exec_id:
+        if 'xray_excel_data' not in st.session_state or st.session_state.get('xray_excel_exec_id')!= test_exec_id:
             if not st.session_state.get('xray_excel_generating', False):
                 st.session_state.xray_excel_generating = True
                 try:
@@ -988,7 +988,7 @@ def display_xray_test_cases_section():
                         st.session_state.xray_excel_data = f.read()
                         st.session_state.xray_excel_exec_id = test_exec_id
                 except Exception as e:
-                    st.error(f"❌ Error preparing Excel: {str(e)}")
+                    st.error(f" Error preparing Excel: {str(e)}")
                 finally:
                     st.session_state.xray_excel_generating = False
 
@@ -999,7 +999,7 @@ def display_xray_test_cases_section():
             if st.session_state.get('xray_excel_data'):
                 from datetime import datetime
                 st.download_button(
-                    label="📥 Download Excel",
+                    label=" Download Excel",
                     data=st.session_state.xray_excel_data,
                     file_name=f"xray_test_cases_{test_exec_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1009,14 +1009,14 @@ def display_xray_test_cases_section():
                 )
 
         with col2:
-            if st.button("💾 Store in ChromaDB", type="secondary", width='stretch', key="xray_store_chromadb_btn"):
+            if st.button(" Store in ChromaDB", type="secondary", width='stretch', key="xray_store_chromadb_btn"):
                 # Set flag to show modal
                 st.session_state.show_storage_modal = True
                 st.rerun()
 
         # Show storage modal if flag is set
         if st.session_state.get('show_storage_modal', False):
-            @st.dialog("💾 Storing in ChromaDB", width="large")
+            @st.dialog(" Storing in ChromaDB", width="large")
             def storage_modal():
                 # Add custom CSS for centered content, styling, and hide close button
                 st.markdown("""
@@ -1032,7 +1032,7 @@ def display_xray_test_cases_section():
                     }
                     /* Hide the X close button */
                     button[aria-label="Close"] {
-                        display: none !important;
+                        display: none!important;
                     }
                 </style>
                 """, unsafe_allow_html=True)
@@ -1040,9 +1040,9 @@ def display_xray_test_cases_section():
                 # Centered header with icon
                 st.markdown("""
                     <div style="text-align: center; padding: 20px 0;">
-                        <h2>💾 Storing Data in ChromaDB</h2>
+                        <h2> Storing Data in ChromaDB</h2>
                         <p style="color: #666;">Please wait while we save your data...</p>
-                        <p style="color: #ff6b6b; font-weight: bold;">⚠️ Do not close or navigate away</p>
+                        <p style="color: #ff6b6b; font-weight: bold;"> Do not close or navigate away</p>
                     </div>
                 """, unsafe_allow_html=True)
 
@@ -1115,7 +1115,7 @@ def display_xray_test_cases_section():
                     # Show success message briefly
                     st.markdown("""
                         <div style="text-align: center; padding: 20px 0;">
-                            <h3 style="color: #28a745;">✅ Storage Completed Successfully!</h3>
+                            <h3 style="color: #28a745;"> Storage Completed Successfully!</h3>
                         </div>
                     """, unsafe_allow_html=True)
 
@@ -1126,12 +1126,12 @@ def display_xray_test_cases_section():
 
                     # Auto-close modal after success
                     import time
-                    time.sleep(0.5)  # Brief pause to show success message
+                    time.sleep(0.5) # Brief pause to show success message
                     st.session_state.show_storage_modal = False
                     st.rerun()
 
                 except Exception as e:
-                    st.error(f"❌ Error: {str(e)}")
+                    st.error(f" Error: {str(e)}")
                     import traceback
                     with st.expander("Error Details"):
                         st.code(traceback.format_exc())
@@ -1154,7 +1154,7 @@ def display_xray_test_cases_section():
             tc_skipped = test_cases_count - result['test_cases_added'] - result['test_cases_updated']
 
             # Build detailed message
-            message = "📊 **ChromaDB Storage Results:**\n\n"
+            message = " **ChromaDB Storage Results:**\n\n"
             message += f"**Stories:** {result['story_added']} added, {result['story_updated']} updated, {story_skipped} skipped\n\n"
             message += f"**Test Cases:** {result['test_cases_added']} added, {result['test_cases_updated']} updated, {tc_skipped} skipped\n\n"
             message += f"**Test Steps:** {result.get('total_steps', 0)} total (stored as JSON in test cases)"
@@ -1232,7 +1232,7 @@ def display_story_import_section():
 
                 if result['success']:
                     if feature_name_value:
-                        st.caption(f"🏷️ Tagged under feature: **{feature_name_value}**")
+                        st.caption(f" Tagged under feature: **{feature_name_value}**")
                     st.success(f"Successfully imported story {issue_id}!")
 
                     # Display summary
@@ -1273,7 +1273,7 @@ def display_story_import_section():
                 else:
                     st.error(f"Failed to import story {issue_id}")
                     for error in result['errors']:
-                        st.error(f"  - {error}")
+                        st.error(f" - {error}")
 
             except Exception as e:
                 st.error(f"Error: {str(e)}")
@@ -1313,7 +1313,7 @@ def display_story_import_section():
 
                 if result['success']:
                     if feature_name_value:
-                        st.caption(f"🏷️ Tagged under feature: **{feature_name_value}**")
+                        st.caption(f" Tagged under feature: **{feature_name_value}**")
                     st.success(f"Successfully imported epic {issue_id}!")
 
                     # Display summary
@@ -1351,7 +1351,7 @@ def display_story_import_section():
                 else:
                     st.error(f"Failed to import epic {issue_id}")
                     for error in result['errors']:
-                        st.error(f"  - {error}")
+                        st.error(f" - {error}")
 
             except Exception as e:
                 st.error(f"Error: {str(e)}")
@@ -1376,7 +1376,7 @@ def display_label_search_section(jira_service: JiraService):
         )
 
     with col2:
-        st.write("")  # Spacing
+        st.write("") # Spacing
         col2a, col2b = st.columns(2)
         with col2a:
             search_label = st.button("Search by Label", type="primary", width='stretch')
@@ -1396,7 +1396,7 @@ def display_label_search_section(jira_service: JiraService):
             issue_type_filter = st.multiselect(
                 "Issue Type (for JQL search)",
                 options=all_issue_types,
-                default=all_issue_types,  # Default to ALL types
+                default=all_issue_types, # Default to ALL types
                 help="Select which issue types to include in the search. Default is ALL types."
             )
         with col2:
@@ -1450,7 +1450,7 @@ def display_label_search_section(jira_service: JiraService):
 
                 # Fetch ALL results using pagination with nextPageToken
                 all_issues = []
-                batch_size = 100  # Jira Cloud hard limit
+                batch_size = 100 # Jira Cloud hard limit
                 next_page_token = None
 
                 while True:
@@ -1489,7 +1489,7 @@ def display_label_search_section(jira_service: JiraService):
                         break
 
                 issues = all_issues
-                total = len(all_issues)  # Since the new API doesn't return total, use actual count
+                total = len(all_issues) # Since the new API doesn't return total, use actual count
                 st.success(f"Retrieved {len(all_issues)} issues")
 
                 # Store results in session state
@@ -1646,7 +1646,7 @@ def display_search_section(jira_service: JiraService):
         # Common JQL templates
         jql_templates = {
             "All Stories in Current Sprint": "sprint in openSprints() AND type = Story",
-            "My Open Issues": "assignee = currentUser() AND status != Done",
+            "My Open Issues": "assignee = currentUser() AND status!= Done",
             "Recently Updated": "updated >= -7d ORDER BY updated DESC",
             "High Priority Bugs": "type = Bug AND priority = High",
             "Custom Query": ""
@@ -1799,7 +1799,7 @@ def display_feature_management_section():
     from chroma_storage import ChromaTestCaseStorage
     import re as _re
 
-    st.header("📁 Projects & Features")
+    st.header(" Projects & Features")
     st.markdown("""
     Organize stories and test cases under **Features** within a **Project**.
     1. Enter a Project, then create or select a Feature.
@@ -1845,11 +1845,11 @@ def display_feature_management_section():
         new_feature_name = st.text_input("Feature Name", placeholder="e.g., Checkout Flow", key="feat_new_name")
         new_feature_desc = st.text_area("Description (optional)", key="feat_new_desc", height=68)
 
-        if st.button("➕ Create Feature", use_container_width=True, disabled=not new_feature_name.strip()):
+        if st.button(" Create Feature", use_container_width=True, disabled=not new_feature_name.strip()):
             slug = _re.sub(r'[^a-z0-9]+', '-', new_feature_name.strip().lower()).strip('-')
             feature_id = f"{project_key}-{slug}"
             if chroma.store_feature(feature_id, project_key, new_feature_name.strip(), new_feature_desc.strip()):
-                st.success(f"✅ Feature '{new_feature_name}' created (id: {feature_id})")
+                st.success(f" Feature '{new_feature_name}' created (id: {feature_id})")
                 st.session_state.feat_select_existing = f"{new_feature_name.strip()} ({feature_id})"
                 st.rerun()
             else:
@@ -1915,7 +1915,7 @@ def display_feature_management_section():
                             pass
                     test_case_count = len(test_cases_to_store)
                 except Exception as e:
-                    st.caption(f"ℹ️ Could not fetch Xray test cases automatically: {e}")
+                    st.caption(f"Could not fetch Xray test cases automatically: {e}")
 
                 chroma.store_story(
                     story_key=story_key,
@@ -1943,7 +1943,7 @@ def display_feature_management_section():
                 chroma.update_feature_counts(active_feature_id)
 
                 st.success(
-                    f"✅ Story {story_key} tagged under feature '{active_feature.get('feature_name')}' "
+                    f" Story {story_key} tagged under feature '{active_feature.get('feature_name')}' "
                     f"with {test_case_count} test case(s)."
                 )
                 st.rerun()
@@ -1954,7 +1954,7 @@ def display_feature_management_section():
 
     # ---- Step 4: Feature Table ----
     st.markdown("---")
-    st.subheader(f"📊 Feature Details: {active_feature.get('feature_name')}")
+    st.subheader(f" Feature Details: {active_feature.get('feature_name')}")
 
     feature_stories = chroma.get_stories_by_feature(active_feature_id)
     feature_tests = chroma.get_test_cases_by_feature(active_feature_id)
@@ -2030,8 +2030,8 @@ def display_ai_test_generator_section():
         )
 
     with col3:
-        st.write("")  # Spacing
-        st.write("")  # Spacing
+        st.write("") # Spacing
+        st.write("") # Spacing
         fetch_button = st.button("Fetch Story", type="primary", use_container_width=True)
 
     # Fetch story when button clicked
@@ -2070,7 +2070,7 @@ def display_ai_test_generator_section():
                 # Extract acceptance criteria using improved logic
                 # Known AC field IDs from different Jira instances
                 known_ac_fields = [
-                    'customfield_10091',  # Common AC field
+                    'customfield_10091', # Common AC field
                     'customfield_10092',
                     'customfield_10093',
                     'customfield_10050',
@@ -2161,7 +2161,8 @@ def display_ai_test_generator_section():
                 st.session_state.pop('ai_clarifying_questions', None)
                 st.session_state.pop('ai_clarify_answers', None)
                 st.session_state.pop('ai_clarify_ready', None)
-                st.success(f"✅ Successfully fetched story: {story_info['title']}")
+                st.session_state.pop('ai_clarify_q_idx', None)
+                st.success(f" Successfully fetched story: {story_info['title']}")
                 st.rerun()
 
             else:
@@ -2206,9 +2207,18 @@ def display_ai_test_generator_section():
             else:
                 st.write("No acceptance criteria available")
 
-        # Step 2.5: Feature/Story-aware lookup
-        # Checks for existing data two ways: (1) by Feature Name, if provided,
-        # and (2) by the Story ID itself, in case this exact story was already imported/generated before.
+        # Step 2.5: Feature-aware lookup
+        # Checks for existing data by Feature Name only (not the specific story being
+        # generated), since what matters here is whether the feature already has data.
+        # If the user edits the Feature Name field after already fetching the story,
+        # pick up the new value and re-check instead of using the stale one from fetch time.
+        current_feature_name_input = (feature_name_input or '').strip()
+        if current_feature_name_input != st.session_state.get('ai_feature_name', ''):
+            st.session_state.ai_feature_name = current_feature_name_input
+            st.session_state.pop('ai_feature_decision', None)
+            st.session_state.pop('ai_feature_existing_stories', None)
+            st.session_state.pop('ai_feature_existing_tests', None)
+
         feature_name = st.session_state.get('ai_feature_name', '')
         if 'ai_feature_decision' not in st.session_state:
             from chroma_storage import ChromaTestCaseStorage
@@ -2223,78 +2233,85 @@ def display_ai_test_generator_section():
                 existing_feature_tests = feature_chroma.get_test_cases_by_feature_name(feature_name)
                 lookup_label = f"feature **{feature_name}**"
 
-            # Fall back to a lookup by Story ID if no feature match was found
-            if not existing_feature_stories and not existing_feature_tests:
-                existing_story = feature_chroma.get_story_by_key(story['story_key'])
-                if existing_story:
-                    existing_feature_stories = [existing_story]
-                    existing_feature_tests = feature_chroma.get_test_cases_by_story(story['story_key'])
-                    lookup_label = f"story **{story['story_key']}**"
+            has_existing = bool(existing_feature_stories or existing_feature_tests)
 
             st.markdown("---")
-            st.subheader(f"🔎 Existing Data Check: \"{feature_name}\"" if feature_name else "🔎 Existing Data Check")
+            st.subheader(f" Existing Data Check: \"{feature_name}\"" if feature_name else " Existing Data Check")
 
-            if existing_feature_stories or existing_feature_tests:
-                st.info(
-                    f"Related to {lookup_label}, we already have "
+            if has_existing:
+                st.success(
+                    f" We have existing data for {lookup_label} — "
                     f"**{len(existing_feature_stories)}** stories and **{len(existing_feature_tests)}** "
                     f"test cases stored. Are these okay to use for generating new test cases, "
                     f"or would you like to pull fresh details from Jira instead?"
                 )
 
-                with st.expander("📋 Preview existing stories/test cases found", expanded=False):
+                with st.expander(" Preview existing stories/test cases found", expanded=False):
                     for s in existing_feature_stories[:10]:
                         st.markdown(f"- **{s.get('story_key', 'N/A')}**: {s.get('title', 'N/A')}")
                     if len(existing_feature_stories) > 10:
                         st.caption(f"... and {len(existing_feature_stories) - 10} more stories")
                     for tc in existing_feature_tests[:10]:
-                        st.markdown(f"  - 🧪 {tc.get('test_key', 'N/A')}: {tc.get('summary', tc.get('title', 'N/A'))}")
+                        st.markdown(f" - {tc.get('test_key', 'N/A')}: {tc.get('summary', tc.get('title', 'N/A'))}")
                     if len(existing_feature_tests) > 10:
                         st.caption(f"... and {len(existing_feature_tests) - 10} more test cases")
-
-                col1, col2 = st.columns(2)
-                with col1:
-                    use_existing_clicked = st.button(
-                        "✅ Use Existing Feature Data", type="primary", use_container_width=True,
-                        key="use_existing_feature_data"
-                    )
-                with col2:
-                    pull_fresh_clicked = st.button(
-                        "🔄 Pull Fresh Data from Jira", use_container_width=True,
-                        key="pull_fresh_feature_data"
-                    )
-
-                if use_existing_clicked:
-                    st.session_state.ai_feature_decision = 'use_existing'
-                    st.session_state.ai_feature_existing_stories = existing_feature_stories
-                    st.session_state.ai_feature_existing_tests = existing_feature_tests
-                    st.rerun()
-
-                if pull_fresh_clicked:
-                    st.session_state.ai_feature_decision = 'fetch_fresh'
-                    st.session_state.ai_fresh_fetch_pending = True
-                    st.rerun()
-
-                st.stop()
             else:
                 if feature_name:
-                    st.caption(
-                        f"No existing stories/test cases found yet for feature \"{feature_name}\" "
-                        f"or story \"{story['story_key']}\". New data fetched from Jira will be "
-                        f"tagged with this feature name."
+                    st.warning(
+                        f" We don't have any existing data for feature \"{feature_name}\". "
+                        f"Pull fresh data from Jira below to get started."
                     )
                 else:
-                    st.caption(
-                        f"No existing stories/test cases found yet for story \"{story['story_key']}\". "
-                        f"Fetching fresh details from Jira."
+                    st.warning(
+                        " No feature name was entered, so there's no existing feature data to check. "
+                        "Pull fresh data from Jira below to get started."
                     )
+
+                # Show the user what feature names actually exist, so they can pick a
+                # known one instead of guessing (e.g. typing "checkout" when it's really "PDP").
+                all_features = feature_chroma.get_all_features()
+                if all_features:
+                    existing_names = sorted(
+                        {f.get('feature_name', '') for f in all_features if f.get('feature_name')}
+                    )
+                    if existing_names:
+                        st.caption(
+                            " Existing feature names available: "
+                            + ", ".join(f"`{name}`" for name in existing_names)
+                        )
+
+            # Always show both options, regardless of whether existing data was found,
+            # so the user explicitly decides every time instead of auto-proceeding.
+            col1, col2 = st.columns(2)
+            with col1:
+                use_existing_clicked = st.button(
+                    " Use Existing Feature Data", type="primary", use_container_width=True,
+                    key="use_existing_feature_data", disabled=not has_existing
+                )
+            with col2:
+                pull_fresh_clicked = st.button(
+                    " Pull Fresh Data from Jira", use_container_width=True,
+                    key="pull_fresh_feature_data"
+                )
+
+            if use_existing_clicked:
+                st.session_state.ai_feature_decision = 'use_existing'
+                st.session_state.ai_feature_existing_stories = existing_feature_stories
+                st.session_state.ai_feature_existing_tests = existing_feature_tests
+                st.rerun()
+
+            if pull_fresh_clicked:
                 st.session_state.ai_feature_decision = 'fetch_fresh'
+                st.session_state.ai_fresh_fetch_pending = True
+                st.rerun()
+
+            st.stop()
 
         # If the user chose to pull fresh data, ask for a Feature ID or Story ID so we know
         # exactly what to re-fetch from Jira/Xray and merge into the feature's table.
         if st.session_state.get('ai_fresh_fetch_pending'):
             st.markdown("---")
-            st.subheader("🔄 Pull Fresh Data from Jira")
+            st.subheader(" Pull Fresh Data from Jira")
             st.caption(
                 "Enter a Feature ID or a Story ID. We'll fetch the latest details from Jira/Xray "
                 "and add anything that's missing to that feature's table (existing data is kept)."
@@ -2304,7 +2321,7 @@ def display_ai_test_generator_section():
                 placeholder="e.g., AGRDIG-checkout-flow or AGRDIG-3059",
                 key="ai_fresh_fetch_id_input"
             )
-            fetch_merge_clicked = st.button("📥 Fetch & Merge", key="ai_fresh_fetch_merge_btn")
+            fetch_merge_clicked = st.button(" Fetch & Merge", key="ai_fresh_fetch_merge_btn")
 
             if fetch_merge_clicked and fresh_id_input.strip():
                 fresh_id = fresh_id_input.strip()
@@ -2332,7 +2349,7 @@ def display_ai_test_generator_section():
 
                     if import_result.get('success', True) and import_result.get('story_stored'):
                         st.success(
-                            f"✅ Fetched and merged {import_result['story_key']}: "
+                            f" Fetched and merged {import_result['story_key']}: "
                             f"{import_result.get('test_cases_stored', 0)} test case(s) stored/updated."
                         )
                     for err in import_result.get('errors', []):
@@ -2426,6 +2443,7 @@ def display_ai_test_generator_section():
             st.session_state.ai_clarify_params = {'num_similar': num_similar, 'num_tests': num_tests_similar}
             st.session_state.pop('ai_clarifying_questions', None)
             st.session_state.pop('ai_clarify_answers', None)
+            st.session_state.pop('ai_clarify_q_idx', None)
             st.rerun()
 
         if generate_from_scratch:
@@ -2433,6 +2451,7 @@ def display_ai_test_generator_section():
             st.session_state.ai_clarify_params = {'num_tests': num_tests_scratch}
             st.session_state.pop('ai_clarifying_questions', None)
             st.session_state.pop('ai_clarify_answers', None)
+            st.session_state.pop('ai_clarify_q_idx', None)
             st.rerun()
 
         # Interactive clarification + generation
@@ -2464,26 +2483,74 @@ def display_ai_test_generator_section():
             clarify_result = st.session_state.ai_clarifying_questions
 
             if clarify_result.get('success') and clarify_result.get('needs_clarification') and clarify_result.get('questions'):
-                st.markdown("---")
-                st.subheader("🤔 A Few Quick Questions Before Generating")
-                if clarify_result.get('reasoning'):
-                    st.caption(clarify_result['reasoning'])
+                questions = clarify_result['questions']
 
-                with st.form("ai_clarify_form"):
-                    answers = {}
-                    for i, question in enumerate(clarify_result['questions']):
-                        answers[question] = st.text_input(question, key=f"ai_clarify_q_{i}")
+                if 'ai_clarify_q_idx' not in st.session_state:
+                    st.session_state.ai_clarify_q_idx = 0
+                if 'ai_clarify_answers' not in st.session_state:
+                    st.session_state.ai_clarify_answers = {}
 
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        submitted = st.form_submit_button("✅ Submit Answers & Generate", type="primary", use_container_width=True)
-                    with col2:
-                        skipped = st.form_submit_button("⏭️ Skip & Generate Anyway", use_container_width=True)
+                q_idx = st.session_state.ai_clarify_q_idx
 
-                if submitted or skipped:
-                    st.session_state.ai_clarify_answers = answers if submitted else {}
+                if q_idx < len(questions):
+                    question_item = questions[q_idx]
+                    if isinstance(question_item, dict):
+                        question_text = question_item.get('question', '')
+                        options = question_item.get('options', []) or []
+                    else:
+                        question_text = question_item
+                        options = []
+                    # Drop any AI-provided "other"-like option since we always add our own below
+                    options = [o for o in options if o.strip().lower() not in ('other', 'others')]
+
+                    st.markdown("---")
+                    st.subheader("A Few Quick Questions Before Generating")
+                    if clarify_result.get('reasoning'):
+                        st.caption(clarify_result['reasoning'])
+                    st.caption(f"Question {q_idx + 1} of {len(questions)}")
+
+                    with st.form(f"ai_clarify_form_{q_idx}"):
+                        st.markdown(f"**{question_text}**")
+                        checked_options = []
+                        if options:
+                            st.caption("Check all that apply, or type your own answer below")
+                            for opt_i, opt in enumerate(options):
+                                if st.checkbox(opt, key=f"ai_clarify_opt_{q_idx}_{opt_i}"):
+                                    checked_options.append(opt)
+                        answer = st.text_input(
+                            "Your own answer (optional)" if options else "Your answer",
+                            key=f"ai_clarify_input_{q_idx}"
+                        )
+
+                        col1, col2, col3 = st.columns(3)
+                        with col1:
+                            next_clicked = st.form_submit_button("Next", type="primary", use_container_width=True)
+                        with col2:
+                            skip_clicked = st.form_submit_button("Skip this question", use_container_width=True)
+                        with col3:
+                            skip_all_clicked = st.form_submit_button("Skip All & Generate", use_container_width=True)
+
+                    if next_clicked:
+                        parts = []
+                        if checked_options:
+                            parts.append(", ".join(checked_options))
+                        if answer and answer.strip():
+                            parts.append(answer.strip())
+                        final_answer = "; ".join(parts) if parts else None
+                        if final_answer:
+                            st.session_state.ai_clarify_answers[question_text] = final_answer
+                        st.session_state.ai_clarify_q_idx += 1
+                        st.rerun()
+
+                    if skip_clicked:
+                        st.session_state.ai_clarify_q_idx += 1
+                        st.rerun()
+
+                    if skip_all_clicked:
+                        st.session_state.ai_clarify_q_idx = len(questions)
+                        st.rerun()
+                else:
                     st.session_state.ai_clarify_ready = True
-                    st.rerun()
             else:
                 st.session_state.ai_clarify_ready = True
 
@@ -2528,7 +2595,7 @@ def display_ai_test_generator_section():
                                 st.session_state.ai_generation_method = 'similar'
 
                                 st.success(f"Generated {len(generated_tests)} test cases using existing feature data!")
-                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready', 'ai_clarify_q_idx']:
                                     st.session_state.pop(key, None)
                                 st.rerun()
                             else:
@@ -2552,7 +2619,7 @@ def display_ai_test_generator_section():
                                 st.session_state.ai_generation_method = 'similar'
 
                                 st.success(f"Generated {len(result['generated_tests'])} test cases using similar stories!")
-                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                                for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready', 'ai_clarify_q_idx']:
                                     st.session_state.pop(key, None)
                                 st.rerun()
                             else:
@@ -2638,7 +2705,7 @@ def display_ai_test_generator_section():
                             st.session_state.ai_generation_method = 'scratch'
 
                             st.success(f"Generated {len(generated_tests)} test cases from scratch!")
-                            for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready']:
+                            for key in ['ai_clarify_method', 'ai_clarify_params', 'ai_clarifying_questions', 'ai_clarify_answers', 'ai_clarify_ready', 'ai_clarify_q_idx']:
                                 st.session_state.pop(key, None)
                             st.rerun()
                         else:
@@ -2683,7 +2750,7 @@ def display_ai_test_generator_section():
                 with col1:
                     # Edit mode
                     if st.session_state[edit_mode_key]:
-                        st.markdown("### ✏️ Editing Test Case")
+                        st.markdown("### Editing Test Case")
 
                         # Editable title
                         edited_title = st.text_input(
@@ -2741,12 +2808,12 @@ def display_ai_test_generator_section():
                             st.session_state[confirm_key] = False
 
                         with save_col1:
-                            if st.button("💾 Save Changes", key=f"save_{idx}", use_container_width=True, type="primary"):
+                            if st.button(" Save Changes", key=f"save_{idx}", use_container_width=True, type="primary"):
                                 st.session_state[confirm_key] = True
                                 st.rerun()
 
                         with save_col2:
-                            if st.button("❌ Cancel", key=f"cancel_{idx}", use_container_width=True):
+                            if st.button(" Cancel", key=f"cancel_{idx}", use_container_width=True):
                                 st.session_state[edit_mode_key] = False
                                 st.session_state[confirm_key] = False
                                 st.rerun()
@@ -2754,13 +2821,13 @@ def display_ai_test_generator_section():
                         # Show confirmation dialog
                         if st.session_state[confirm_key]:
                             st.markdown("---")
-                            st.warning("⚠️ **Confirm Save**")
+                            st.warning(" **Confirm Save**")
                             st.info("Are you sure you want to save the changes to this test case?")
 
                             conf_col1, conf_col2, conf_col3 = st.columns([1, 1, 2])
 
                             with conf_col1:
-                                if st.button("✅ Yes, Save", key=f"confirm_yes_{idx}", use_container_width=True, type="primary"):
+                                if st.button(" Yes, Save", key=f"confirm_yes_{idx}", use_container_width=True, type="primary"):
                                     # Update the test case in session state
                                     st.session_state.ai_generated_tests[idx]['title'] = edited_title
                                     st.session_state.ai_generated_tests[idx]['steps'] = edited_steps
@@ -2768,13 +2835,13 @@ def display_ai_test_generator_section():
                                     st.session_state[confirm_key] = False
 
                                     # Show success message using toast
-                                    st.toast("✅ Test case saved successfully!", icon="✅")
-                                    st.success("✅ Changes saved successfully!")
+                                    st.toast(" Test case saved successfully!", icon="")
+                                    st.success(" Changes saved successfully!")
                                     time.sleep(1)
                                     st.rerun()
 
                             with conf_col2:
-                                if st.button("❌ No, Cancel", key=f"confirm_no_{idx}", use_container_width=True):
+                                if st.button(" No, Cancel", key=f"confirm_no_{idx}", use_container_width=True):
                                     st.session_state[confirm_key] = False
                                     st.rerun()
 
@@ -2801,7 +2868,7 @@ def display_ai_test_generator_section():
                     )
 
                     # Edit button
-                    if st.button("✏️ Edit", key=f"edit_btn_{idx}", disabled=st.session_state[edit_mode_key], use_container_width=True):
+                    if st.button(" Edit", key=f"edit_btn_{idx}", disabled=st.session_state[edit_mode_key], use_container_width=True):
                         st.session_state[edit_mode_key] = True
                         st.rerun()
 
@@ -2823,7 +2890,7 @@ def display_ai_test_generator_section():
 
         with col3:
             save_to_chroma_clicked = st.button(
-                "💾 Save to ChromaDB",
+                " Save to ChromaDB",
                 type="primary",
                 use_container_width=True,
                 disabled=len(approved_tests) == 0,
@@ -2950,12 +3017,12 @@ def display_ai_test_generator_section():
                 if feature_id:
                     chroma.update_feature_counts(feature_id)
                     st.success(
-                        f"✅ Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB, "
+                        f" Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB, "
                         f"tagged under feature '{feature_name}'."
                     )
                 else:
                     st.success(
-                        f"✅ Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB "
+                        f" Saved {len(approved_tests)} test case(s) and story {story_key} to ChromaDB "
                         f"(no Feature Name was provided, so it wasn't tagged to a specific feature)."
                     )
 

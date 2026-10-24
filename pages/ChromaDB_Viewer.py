@@ -41,7 +41,7 @@ st.markdown("""
         display: none;
     }
     .stDataFrame button {
-        display: none !important;
+        display: none!important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -150,10 +150,10 @@ try:
         with col1:
             st.subheader("All Stories")
         with col2:
-            st.write("")  # Spacing
+            st.write("") # Spacing
 
         all_stories = storage.get_all_stories()
-        print(f"   Retrieved {len(all_stories)} stories from ChromaDB", flush=True)
+        print(f" Retrieved {len(all_stories)} stories from ChromaDB", flush=True)
 
         if len(all_stories) > 0:
             # Create DataFrame for stories
@@ -259,7 +259,7 @@ try:
         st.subheader("All Test Cases")
 
         all_test_cases = storage.get_all_test_cases_new()
-        print(f"   Retrieved {len(all_test_cases)} test cases from ChromaDB", flush=True)
+        print(f" Retrieved {len(all_test_cases)} test cases from ChromaDB", flush=True)
 
         if len(all_test_cases) > 0:
             # Create DataFrame for test cases
@@ -269,8 +269,8 @@ try:
             display_cols = []
 
             # Check if test_key or test_case_key has any non-empty values
-            has_test_key = ('test_key' in df_test_cases.columns and df_test_cases['test_key'].notna().any() and (df_test_cases['test_key'] != '').any()) or \
-                          ('test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any() and (df_test_cases['test_case_key'] != '').any())
+            has_test_key = ('test_key' in df_test_cases.columns and df_test_cases['test_key'].notna().any() and (df_test_cases['test_key']!= '').any()) or \
+                          ('test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any() and (df_test_cases['test_case_key']!= '').any())
 
             if has_test_key:
                 # Prefer test_case_key over test_key
@@ -392,7 +392,7 @@ try:
         st.subheader("All Test Steps")
 
         all_test_steps = storage.get_all_test_steps_new()
-        print(f"   Retrieved {len(all_test_steps)} test steps from ChromaDB", flush=True)
+        print(f" Retrieved {len(all_test_steps)} test steps from ChromaDB", flush=True)
 
         if len(all_test_steps) > 0:
             # Create DataFrame for test steps

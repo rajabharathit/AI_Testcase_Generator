@@ -49,7 +49,7 @@ class XrayCloudClient:
             response = requests.post(auth_url, json=payload, timeout=30)
             response.raise_for_status()
             self.token = response.text.strip('"')  # Remove quotes from token
-            print(f"{Colors.GREEN}✓ Authenticated with Xray Cloud API{Colors.RESET}\n")
+            print(f"{Colors.GREEN}Authenticated with Xray Cloud API{Colors.RESET}\n")
             return self.token
         except requests.exceptions.RequestException as e:
             raise Exception(f"Xray authentication failed: {str(e)}")
@@ -394,7 +394,7 @@ class XrayCloudClient:
                 worksheet.column_dimensions[chr(65 + idx)].width = min(max_length, 80)
 
         print(f"\n=================================\n")
-        print(f"{Colors.GREEN}✓ Excel file created: {output_file}{Colors.RESET}\n")
+        print(f"{Colors.GREEN}Excel file created: {output_file}{Colors.RESET}\n")
         return output_file
 
     # ========== CREATE OPERATIONS (NEW) ==========
@@ -432,12 +432,12 @@ class XrayCloudClient:
         )
 
         test_key = test_issue['key']
-        print(f"{Colors.GREEN}✓ Test issue created: {test_key}{Colors.RESET}")
+        print(f"{Colors.GREEN}Test issue created: {test_key}{Colors.RESET}")
 
         # Step 2: Add test steps to Xray
         print(f"Adding test steps to Xray...")
         self.add_test_steps(test_key, steps)
-        print(f"{Colors.GREEN}✓ Test steps added to {test_key}{Colors.RESET}")
+        print(f"{Colors.GREEN}Test steps added to {test_key}{Colors.RESET}")
 
         return {
             'key': test_key,
@@ -523,7 +523,7 @@ class XrayCloudClient:
         )
 
         test_exec_key = test_exec['key']
-        print(f"{Colors.GREEN}✓ Test Execution created: {test_exec_key}{Colors.RESET}")
+        print(f"{Colors.GREEN}Test Execution created: {test_exec_key}{Colors.RESET}")
 
         # Add tests to execution using Xray API
         self.add_tests_to_execution(test_exec_key, test_keys)
@@ -564,7 +564,7 @@ class XrayCloudClient:
                 timeout=30
             )
             response.raise_for_status()
-            print(f"{Colors.GREEN}✓ Added {len(test_keys)} tests to {test_exec_key}{Colors.RESET}")
+            print(f"{Colors.GREEN}Added {len(test_keys)} tests to {test_exec_key}{Colors.RESET}")
             return True
         except requests.exceptions.RequestException as e:
             print(f"Error adding tests to execution: {str(e)}")

@@ -70,7 +70,7 @@ class JiraService:
 
             # Print authentication success only once on first successful request
             if not self._authenticated:
-                print(f"{Colors.GREEN}✓ Authenticated with JIRA API{Colors.RESET}\n")
+                print(f"{Colors.GREEN}Authenticated with JIRA API{Colors.RESET}\n")
                 self._authenticated = True
 
             return response.json() if response.text else {}
