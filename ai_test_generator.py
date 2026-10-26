@@ -156,6 +156,132 @@ Acceptance Criteria:
                 'error': str(e)
             }
 
+    def generate_next_clarifying_question(self,
+                                         new_story: Dict,
+                                         similar_stories: Optional[List[Dict]] = None,
+                                         qa_history: Optional[List[Dict]] = None) -> Dict:
+        """
+        Ask the AI, one question at a time, whether it still needs more information
+        before it can write good test cases for this story. The AI sees everything
+        asked and answered so far and decides dynamically whether another question
+        is needed - there is no fixed number of questions.
+
+        Args:
+            new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
+            similar_stories: Optional list of similar stories for extra context
+            qa_history: Optional list of {'question': str, 'answer': str} already asked/answered
+                        in this session, used so the AI doesn't repeat itself and can decide
+                        if it is now satisfied or still needs clarification.
+
+        Returns:
+            Dictionary:
+            {
+                'success': bool,
+                'needs_more': bool,
+                'question': {'question': str, 'options': List[str]} or None,
+                'reasoning': str,
+                'error': str (only if success is False)
+            }
+        """
+        system_prompt = """You are an expert QA Engineer preparing to write test cases for a user story.
+
+You are having a short back-and-forth with the person who requested the test cases.
+You may ask as many or as few questions as you genuinely need - there is no fixed limit.
+After each answer, decide whether you now have enough information, or whether you still
+have a genuine doubt that would materially change the test cases you write (for example:
+unclear acceptance criteria, missing input validation rules, unspecified error messages,
+ambiguous user roles/permissions, unclear data formats, missing edge-case behavior,
+unclear platform/device scope, etc.)
+
+Only ask another question if the ambiguity would actually change what you write and you
+cannot reasonably infer the answer from the story or the answers already given. Do not
+repeat a question already asked. Do not invent questions just to have something to ask.
+As soon as you have enough information, set "needs_more" to false.
+
+If you do need another question, keep it SHORT and CLEAR:
+- One single sentence
+- Plain, simple language - no jargon, no parenthetical examples, no sub-clauses.
+- Ask about exactly ONE thing.
+- A busy reader should be able to read and answer it in a few seconds.
+
+For the question, if there are reasonable discrete choices the user could pick from
+(for example platforms, user roles, yes/no, specific formats), include them as a short
+"options" list so the user can pick one quickly instead of typing. If the question is
+open-ended and has no sensible fixed choices, leave "options" as an empty list.
+
+Return ONLY a JSON object in this exact format:
+{
+  "needs_more": true or false,
+  "reasoning": "brief explanation of why another question is (or is not) needed",
+  "question": {"question": "question text", "options": ["option 1", "option 2", ...]}
+}
+If "needs_more" is false, set "question" to null."""
+
+        similar_context = ""
+        if similar_stories:
+            similar_context = "\n\nSIMILAR STORIES (for context only):\n"
+            for story in similar_stories[:3]:
+                similar_context += f"- {story.get('story_key', 'N/A')}: {story.get('title', 'N/A')}\n"
+
+        qa_context = ""
+        if qa_history:
+            qa_context = "\n\nQUESTIONS ALREADY ASKED AND ANSWERED IN THIS SESSION:\n"
+            for i, qa in enumerate(qa_history, 1):
+                question = qa.get('question', '')
+                answer = qa.get('answer', '') or '(skipped - no answer given)'
+                qa_context += f"{i}. Q: {question}\n   A: {answer}\n"
+
+        user_prompt = f"""STORY TO REVIEW:
+Story ID: {new_story.get('story_key', 'N/A')}
+Title: {new_story.get('title', 'N/A')}
+
+Description:
+{new_story.get('description', 'N/A')}
+
+Acceptance Criteria:
+{new_story.get('acceptance_criteria', 'N/A')}
+{similar_context}{qa_context}
+"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.deployment,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.1,
+                max_completion_tokens=400,
+                response_format={"type": "json_object"}
+            )
+
+            content = response.choices[0].message.content
+            result = json.loads(content)
+
+            needs_more = bool(result.get('needs_more', False))
+            question_obj = result.get('question')
+            question = None
+            if needs_more and isinstance(question_obj, dict) and isinstance(question_obj.get('question'), str) and question_obj.get('question').strip():
+                options = question_obj.get('options', []) or []
+                options = [o for o in options if isinstance(o, str) and o.strip()]
+                question = {'question': question_obj['question'].strip(), 'options': options}
+
+            return {
+                'success': True,
+                'needs_more': needs_more and question is not None,
+                'question': question,
+                'reasoning': result.get('reasoning', '')
+            }
+
+        except Exception as e:
+            return {
+                'success': False,
+                'needs_more': False,
+                'question': None,
+                'reasoning': '',
+                'error': str(e)
+            }
+
     def generate_test_cases(self,
                           new_story: Dict,
                           similar_stories: List[Dict],
