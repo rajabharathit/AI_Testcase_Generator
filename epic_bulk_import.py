@@ -23,7 +23,8 @@ class EpicBulkImportWorkflow:
                    epic_key: str,
                    progress_callback: Optional[Callable[[int, int, str], None]] = None,
                    status_callback: Optional[Callable[[str], None]] = None,
-                   feature_name: Optional[str] = None) -> Dict:
+                   feature_name: Optional[str] = None,
+                   project_key: Optional[str] = None) -> Dict:
         """
         Import complete epic with all stories and test cases
 
@@ -33,24 +34,26 @@ class EpicBulkImportWorkflow:
             status_callback: Callback function(status_message)
             feature_name: Optional feature name to tag all imported stories/test cases
                           under. The feature is looked up (or created) under the
-                          project derived from the epic key.
+                          resolved project.
+            project_key: Optional project name/key to tag all imported stories/test
+                          cases under. If not provided, it is derived from the epic key.
 
         Returns:
             Dict with import results
         """
         import_id = f"import_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
-        # Resolve feature tagging (if requested)
+        # Resolve project and feature tagging
+        resolved_project_key = (project_key.strip() if project_key and project_key.strip()
+                                else (epic_key.split('-')[0] if '-' in epic_key else ''))
         tag_kwargs = {}
-        project_key = epic_key.split('-')[0] if '-' in epic_key else ''
+        if resolved_project_key:
+            tag_kwargs['project_key'] = resolved_project_key
         if feature_name and feature_name.strip():
-            feature_id = self.chroma_storage.get_or_create_feature(project_key, feature_name.strip())
+            feature_id = self.chroma_storage.get_or_create_feature(resolved_project_key, feature_name.strip())
             if feature_id:
-                tag_kwargs = {
-                    'project_key': project_key,
-                    'feature_id': feature_id,
-                    'feature_name': feature_name.strip()
-                }
+                tag_kwargs['feature_id'] = feature_id
+                tag_kwargs['feature_name'] = feature_name.strip()
         
         result = {
             'success': False,
@@ -249,9 +252,9 @@ class EpicBulkImportWorkflow:
             description=full_description,
             test_case_count=0, # Will update later
             update_existing=True,
-            status=fields.get('status', {}).get('name', ''),
-            priority=fields.get('priority', {}).get('name', ''),
-            assignee=fields.get('assignee', {}).get('displayName', '') if fields.get('assignee') else '',
+            status=(fields.get('status') or {}).get('name', ''),
+            priority=(fields.get('priority') or {}).get('name', ''),
+            assignee=(fields.get('assignee') or {}).get('displayName', ''),
             source='jira',
             **tag_kwargs
         )

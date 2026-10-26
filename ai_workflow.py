@@ -60,7 +60,8 @@ class AITestGenerationWorkflow:
                                  story_id: str,
                                  num_similar_stories: int = 5,
                                  num_test_cases: int = 5,
-                                 clarifications: Optional[Dict[str, str]] = None) -> Dict:
+                                 clarifications: Optional[Dict[str, str]] = None,
+                                 project_key: Optional[str] = None) -> Dict:
         """
         Complete workflow to generate test cases for a story
 
@@ -70,6 +71,9 @@ class AITestGenerationWorkflow:
             num_test_cases: Number of test cases to generate (default: 5)
             clarifications: Optional dict mapping clarifying question -> user's answer,
                              collected interactively before generation
+            project_key: Optional project name/key. When provided, the story is tagged
+                         under this project, and similar-story search is restricted to
+                         stories already tagged under this project.
 
         Returns:
             Dictionary with:
@@ -124,12 +128,16 @@ class AITestGenerationWorkflow:
             
             # Step 2: Store story in ChromaDB
             print(" Step 2: Storing story in ChromaDB...")
+            store_kwargs = {}
+            if project_key:
+                store_kwargs['project_key'] = project_key
             self.chroma_storage.store_story(
                 story_key=story['story_key'],
                 summary=story['title'],
                 description=f"Description:\n{story['description']}\n\nAcceptance Criteria:\n{story['acceptance_criteria']}",
                 test_case_count=0,
-                update_existing=True
+                update_existing=True,
+                **store_kwargs
             )
             result['workflow_steps'].append({
                 'step': 2,
@@ -138,13 +146,14 @@ class AITestGenerationWorkflow:
                 'details': 'Story stored in ChromaDB'
             })
             print(f" Story stored in ChromaDB\n")
-            
+
             # Step 3: Find similar stories using vector search
             print(f" Step 3: Finding {num_similar_stories} similar stories...")
             search_query = f"{story['title']} {story['description']}"
             similar_stories = self.chroma_storage.search_similar_stories(
                 search_query,
-                n_results=num_similar_stories
+                n_results=num_similar_stories,
+                project_key=project_key
             )
             
             result['similar_stories'] = similar_stories

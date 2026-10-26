@@ -1189,15 +1189,27 @@ def display_story_import_section():
         else:
             import_btn = st.button("Import Epic", type="primary", use_container_width=True)
 
-    feature_name_value = st.text_input(
-        "Feature Name",
-        placeholder="e.g., Checkout Flow",
-        help="Tag the imported story/epic data under this feature name so it can be "
-             "looked up later in the Projects & Features tab or AI Test Generator.",
-        key="import_feature_name"
-    )
+    col_proj, col_feat = st.columns(2)
+    with col_proj:
+        project_name_value = st.text_input(
+            "Project Name",
+            placeholder="e.g., AGRDIG",
+            help="The project this data belongs to. Required so the data can be "
+                 "retrieved and scoped by project later (including in the AI Test Generator).",
+            key="import_project_name"
+        ).strip()
+    with col_feat:
+        feature_name_value = st.text_input(
+            "Feature Name",
+            placeholder="e.g., Checkout Flow",
+            help="Tag the imported story/epic data under this feature name so it can be "
+                 "looked up later in the Projects & Features tab or AI Test Generator.",
+            key="import_feature_name"
+        )
 
-    if import_btn and issue_id:
+    if import_btn and not project_name_value:
+        st.error("Project Name is required.")
+    elif import_btn and issue_id:
         if import_type == "Story":
             # Story Import (supports one or more comma-separated Story IDs)
             story_ids = []
@@ -1220,7 +1232,10 @@ def display_story_import_section():
                     with st.spinner(f"Importing {len(story_ids)} story(ies)..."):
                         for sid in story_ids:
                             try:
-                                result = workflow.import_story_with_tests(sid, feature_name=feature_name_value or None)
+                                result = workflow.import_story_with_tests(
+                                    sid, feature_name=feature_name_value or None,
+                                    project_key=project_name_value
+                                )
                             except Exception as story_exc:
                                 result = {
                                     'success': False,
@@ -1312,7 +1327,8 @@ def display_story_import_section():
                         epic_key=issue_id,
                         progress_callback=update_progress,
                         status_callback=update_status,
-                        feature_name=feature_name_value or None
+                        feature_name=feature_name_value or None,
+                        project_key=project_name_value
                     )
 
                 progress_bar.empty()
@@ -1964,7 +1980,7 @@ def display_ai_test_generator_section():
     st.progress(_current_step / len(_step_names))
     st.caption(f"Step {_current_step} of {len(_step_names)}: {_step_names[_current_step - 1]}")
 
-    col1, col2 = st.columns([3, 2])
+    col1, col2, col3 = st.columns([3, 2, 2])
 
     with col1:
         story_id = st.text_input(
@@ -1976,6 +1992,16 @@ def display_ai_test_generator_section():
         )
 
     with col2:
+        project_name_input = st.text_input(
+            "Project Name",
+            placeholder="Project Name",
+            help="Enter the project this story belongs to. Required so test case "
+                 "generation retrieves and reuses data scoped to this project only.",
+            key="ai_project_name_input",
+            label_visibility="collapsed"
+        )
+
+    with col3:
         feature_name_input = st.text_input(
             "Feature Name",
             placeholder="Feature Name",
@@ -1988,9 +2014,11 @@ def display_ai_test_generator_section():
     fetch_button = st.button("Fetch Story", type="primary", use_container_width=True)
 
     # Fetch story when button clicked
-    if fetch_button and story_id and not feature_name_input.strip():
+    if fetch_button and story_id and not project_name_input.strip():
+        st.error("Project Name is required.")
+    elif fetch_button and story_id and not feature_name_input.strip():
         st.error("Feature Name is required.")
-    if fetch_button and story_id and feature_name_input.strip():
+    if fetch_button and story_id and project_name_input.strip() and feature_name_input.strip():
         try:
             from jira_service import JiraService
             jira_service = st.session_state.jira_service
@@ -2105,6 +2133,7 @@ def display_ai_test_generator_section():
 
                 # Store in session state
                 st.session_state.ai_fetched_story = story_info
+                st.session_state.ai_project_name = project_name_input.strip().upper() if project_name_input else ''
                 st.session_state.ai_feature_name = feature_name_input.strip() if feature_name_input else ''
                 # Reset any previous feature-lookup / clarification state for a fresh story
                 st.session_state.pop('ai_feature_lookup', None)
@@ -2172,13 +2201,17 @@ def display_ai_test_generator_section():
             # If the user edits the Feature Name field after already fetching the story,
             # pick up the new value and re-check instead of using the stale one from fetch time.
             current_feature_name_input = (feature_name_input or '').strip()
-            if current_feature_name_input != st.session_state.get('ai_feature_name', ''):
+            current_project_name_input = (project_name_input or '').strip().upper()
+            if (current_feature_name_input != st.session_state.get('ai_feature_name', '')
+                    or current_project_name_input != st.session_state.get('ai_project_name', '')):
                 st.session_state.ai_feature_name = current_feature_name_input
+                st.session_state.ai_project_name = current_project_name_input
                 st.session_state.pop('ai_feature_decision', None)
                 st.session_state.pop('ai_feature_existing_stories', None)
                 st.session_state.pop('ai_feature_existing_tests', None)
 
             feature_name = st.session_state.get('ai_feature_name', '')
+            project_name = st.session_state.get('ai_project_name', '')
             if 'ai_feature_decision' not in st.session_state:
                 from chroma_storage import ChromaTestCaseStorage
                 feature_chroma = ChromaTestCaseStorage()
@@ -2188,9 +2221,13 @@ def display_ai_test_generator_section():
                 lookup_label = ""
 
                 if feature_name:
-                    existing_feature_stories = feature_chroma.get_stories_by_feature_name(feature_name)
-                    existing_feature_tests = feature_chroma.get_test_cases_by_feature_name(feature_name)
-                    lookup_label = f"feature **{feature_name}**"
+                    existing_feature_stories = feature_chroma.get_stories_by_feature_name(
+                        feature_name, project_key=project_name or None
+                    )
+                    existing_feature_tests = feature_chroma.get_test_cases_by_feature_name(
+                        feature_name, project_key=project_name or None
+                    )
+                    lookup_label = f"feature **{feature_name}** in project **{project_name}**" if project_name else f"feature **{feature_name}**"
 
                 has_existing = bool(existing_feature_stories or existing_feature_tests)
 
@@ -2299,13 +2336,16 @@ def display_ai_test_generator_section():
                         if feature_match:
                             # It's a Feature ID: merge the current story into that feature's table
                             resolved_feature_name = feature_match.get('feature_name', feature_name)
+                            resolved_project_key = feature_match.get('project_key', project_name or None)
                             import_result = workflow.import_story_with_tests(
-                                story['story_key'], feature_name=resolved_feature_name
+                                story['story_key'], feature_name=resolved_feature_name,
+                                project_key=resolved_project_key
                             )
                         else:
                             # Treat it as a Story ID: fetch that story and merge into the current feature
                             import_result = workflow.import_story_with_tests(
-                                fresh_id, feature_name=feature_name or None
+                                fresh_id, feature_name=feature_name or None,
+                                project_key=project_name or None
                             )
 
                         if import_result.get('success', True) and import_result.get('story_stored'):
@@ -2574,7 +2614,8 @@ def display_ai_test_generator_section():
                                         story_id=story['story_key'],
                                         num_similar_stories=num_similar_p,
                                         num_test_cases=num_tests_p,
-                                        clarifications=clarifications
+                                        clarifications=clarifications,
+                                        project_key=project_name or None
                                     )
 
                                 if result['success']:
@@ -2934,7 +2975,8 @@ def display_ai_test_generator_section():
                 chroma = ChromaTestCaseStorage()
                 ai_story = st.session_state.ai_story
                 story_key = ai_story['story_key']
-                project_key = story_key.split('-')[0] if '-' in story_key else ''
+                project_key = (st.session_state.get('ai_project_name', '').strip()
+                              or (story_key.split('-')[0] if '-' in story_key else ''))
                 feature_name = st.session_state.get('ai_feature_name', '').strip()
 
                 feature_id = None

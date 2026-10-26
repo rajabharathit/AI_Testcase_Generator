@@ -622,12 +622,14 @@ class ChromaTestCaseStorage:
             return test_case.get('steps', [])
         return []
 
-    def search_similar_stories(self, query: str, n_results: int = 5) -> List[Dict]:
-        """Search for similar stories using vector similarity"""
-        results = self.stories.query(
-            query_texts=[query],
-            n_results=n_results
-        )
+    def search_similar_stories(self, query: str, n_results: int = 5, project_key: str = None) -> List[Dict]:
+        """Search for similar stories using vector similarity. If project_key is
+        given, the search is restricted to stories tagged under that project."""
+        query_kwargs = {"query_texts": [query], "n_results": n_results}
+        if project_key:
+            query_kwargs["where"] = {"project_key": project_key.upper()}
+
+        results = self.stories.query(**query_kwargs)
 
         matches = []
         if results and results['documents']:
@@ -917,10 +919,11 @@ class ChromaTestCaseStorage:
             print(f"Error getting stories by feature: {e}")
             return []
 
-    def get_stories_by_feature_name(self, feature_name: str) -> List[Dict]:
+    def get_stories_by_feature_name(self, feature_name: str, project_key: str = None) -> List[Dict]:
         """Get all stories tagged with a specific feature_name (case-insensitive exact
         match on the cleaned name). Useful when the caller only has a feature name,
-        not an id."""
+        not an id. If project_key is given, results are further restricted to that
+        project."""
         try:
             cleaned_name = self._clean_text(feature_name).lower()
             if not cleaned_name:
@@ -933,6 +936,8 @@ class ChromaTestCaseStorage:
                 for metadata in results['metadatas']:
                     if metadata.get('feature_name', '').lower()!= cleaned_name:
                         continue
+                    if project_key and metadata.get('project_key', '').upper()!= project_key.upper():
+                        continue
                     test_count = int(metadata.get('test_case_count', 0))
                     story_data = dict(metadata)
                     story_data['has_test_cases'] = 'Yes' if test_count > 0 else 'No'
@@ -943,9 +948,10 @@ class ChromaTestCaseStorage:
             print(f"Error getting stories by feature name: {e}")
             return []
 
-    def get_test_cases_by_feature_name(self, feature_name: str) -> List[Dict]:
+    def get_test_cases_by_feature_name(self, feature_name: str, project_key: str = None) -> List[Dict]:
         """Get all test cases tagged with a specific feature_name (case-insensitive
-        exact match), with steps parsed"""
+        exact match), with steps parsed. If project_key is given, results are further
+        restricted to that project."""
         try:
             cleaned_name = self._clean_text(feature_name).lower()
             if not cleaned_name:
@@ -957,6 +963,8 @@ class ChromaTestCaseStorage:
             if results and results['metadatas']:
                 for metadata in results['metadatas']:
                     if metadata.get('feature_name', '').lower()!= cleaned_name:
+                        continue
+                    if project_key and metadata.get('project_key', '').upper()!= project_key.upper():
                         continue
                     steps_json = metadata.get('steps_json', '[]')
                     try:

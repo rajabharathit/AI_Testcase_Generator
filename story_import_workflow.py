@@ -88,7 +88,8 @@ class StoryImportWorkflow:
         self.xray_client = XrayCloudClient()
         self.chroma_storage = ChromaTestCaseStorage()
     
-    def import_story_with_tests(self, story_key: str, feature_name: Optional[str] = None) -> Dict:
+    def import_story_with_tests(self, story_key: str, feature_name: Optional[str] = None,
+                                project_key: Optional[str] = None) -> Dict:
         """
         Import story details and test cases from Jira/Xray to ChromaDB
 
@@ -96,7 +97,9 @@ class StoryImportWorkflow:
             story_key: Story ID (e.g., 'AGRDIG-3059')
             feature_name: Optional feature name to tag the story/test cases under.
                           If provided, the feature is looked up (or created) under
-                          the project derived from the story key.
+                          the resolved project.
+            project_key: Optional project name/key to tag the story/test cases under.
+                          If not provided, it is derived from the story key prefix.
 
         Returns:
             Import results
@@ -110,17 +113,17 @@ class StoryImportWorkflow:
             'errors': []
         }
 
-        # Resolve feature tagging (if requested)
+        # Resolve project and feature tagging
+        resolved_project_key = (project_key.strip() if project_key and project_key.strip()
+                                else (story_key.split('-')[0] if '-' in story_key else ''))
         tag_kwargs = {}
-        project_key = story_key.split('-')[0] if '-' in story_key else ''
+        if resolved_project_key:
+            tag_kwargs['project_key'] = resolved_project_key
         if feature_name and feature_name.strip():
-            feature_id = self.chroma_storage.get_or_create_feature(project_key, feature_name.strip())
+            feature_id = self.chroma_storage.get_or_create_feature(resolved_project_key, feature_name.strip())
             if feature_id:
-                tag_kwargs = {
-                    'project_key': project_key,
-                    'feature_id': feature_id,
-                    'feature_name': feature_name.strip()
-                }
+                tag_kwargs['feature_id'] = feature_id
+                tag_kwargs['feature_name'] = feature_name.strip()
 
         try:
             # Step 1: Fetch story from Jira
@@ -156,9 +159,9 @@ class StoryImportWorkflow:
                 epic_key = fields['parent'].get('key')
             
             # Extract additional metadata
-            status = fields.get('status', {}).get('name', 'Unknown')
-            priority = fields.get('priority', {}).get('name', 'Medium')
-            assignee = fields.get('assignee', {}).get('displayName', 'Unassigned')
+            status = (fields.get('status') or {}).get('name', 'Unknown')
+            priority = (fields.get('priority') or {}).get('name', 'Medium')
+            assignee = (fields.get('assignee') or {}).get('displayName', 'Unassigned')
             
             # Step 2: Fetch test cases from Xray using multiple methods
             test_cases = []
