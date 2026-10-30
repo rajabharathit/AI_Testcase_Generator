@@ -9,7 +9,6 @@ import time
 import streamlit as st
 from config import Config
 from wizard_mock_data import (
-    MOCK_FEATURES, MOCK_STORIES,
     MOCK_GENERATED_TESTS, MOCK_GENERATION_STEPS, MOCK_EXISTING_TESTS
 )
 
@@ -37,33 +36,69 @@ def _get_projects():
                 for rp in raw_projects:
                     key = rp.get('key', '')
                     name = rp.get('name', '')
-                    base = MOCK_FEATURES.get(key) or MOCK_FEATURES.get('AC') or []
-                    if key not in MOCK_FEATURES:
-                        MOCK_FEATURES[key] = base
+                    # Feature/story counts are resolved lazily (only for the
+                    # project the user actually selects) to avoid an expensive
+                    # live Jira epic-fetch for every project on this list screen.
                     fetched.append({
                         "key": key,
                         "name": name,
                         "desc": rp.get('projectTypeKey', 'Jira project'),
-                        "features": len(base),
-                        "stories": sum(f.get('stories', 0) for f in base),
+                        "features": None,
+                        "stories": None,
                         "updated": "Synced from Jira",
                     })
-            except Exception:
+            except Exception as e:
+                print(f"Failed to fetch projects from Jira: {e}")
                 fetched = []
+        print(f"Fetched {len(fetched)} project(s) from Jira.")
         st.session_state.wiz_live_projects = fetched
 
     return st.session_state.wiz_live_projects or []
 
 
-def _epic_to_feature_dict(epic_meta):
+def _epic_coverage_stats(chroma, epic_key, jira_service=None, fallback_story_count=0):
+    """Returns (story_count, coverage) for an epic using ChromaDB stats.
+
+    coverage = fraction of the epic's stories that already have at least
+    one generated test case linked to them (0.0 - 1.0).
+    If ChromaDB has no stories recorded yet for this epic (e.g. stories were
+    never imported into the local DB), falls back to a live Jira story count
+    with 0% coverage, since coverage can't be known without imported stories.
+    """
+    story_count = fallback_story_count
+    coverage = 0.0
+    try:
+        stats = chroma.get_statistics_by_epic(epic_key)
+        total_stories = stats.get('total_stories', 0)
+        if total_stories:
+            story_count = total_stories
+            stories_with_tests = stats.get('stories_with_tests', 0)
+            coverage = stories_with_tests / total_stories
+        elif jira_service is not None:
+            try:
+                story_count = len(jira_service.get_stories_in_epic(epic_key))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return story_count, coverage
+
+
+def _epic_to_feature_dict(epic_meta, chroma=None, jira_service=None):
     """Convert a ChromaDB epic metadata dict into the feature dict shape the UI expects."""
-    story_count = int(epic_meta.get("story_count", "0") or 0)
+    epic_key = epic_meta.get("epic_key", "")
+    fallback_story_count = int(epic_meta.get("story_count", "0") or 0)
+    story_count, coverage = (fallback_story_count, 0.0)
+    if chroma is not None and epic_key:
+        story_count, coverage = _epic_coverage_stats(
+            chroma, epic_key, jira_service=jira_service, fallback_story_count=fallback_story_count
+        )
+
     return {
-        "key": epic_meta.get("epic_key", ""),
+        "key": epic_key,
         "name": epic_meta.get("epic_name", ""),
-        "desc": epic_meta.get("description", "") or "No description",
         "stories": story_count,
-        "coverage": 0.0,
+        "coverage": coverage,
         "status": epic_meta.get("status", "To Do"),
     }
 
@@ -76,6 +111,10 @@ def _get_features_for_project(project_key):
     live from Jira, stores them in ChromaDB tagged with the project key,
     then returns them. Cached per-project in session state to avoid
     redundant Jira/ChromaDB calls within the same session.
+
+    For each epic, the story count and coverage percentage are computed
+    from the epic's actual linked stories/test cases (via ChromaDB, falling
+    back to a live Jira story count) - not hardcoded.
     """
     if 'wiz_features_by_project' not in st.session_state:
         st.session_state.wiz_features_by_project = {}
@@ -88,23 +127,30 @@ def _get_features_for_project(project_key):
     try:
         from chroma_storage import ChromaTestCaseStorage
         chroma = ChromaTestCaseStorage()
+        jira_service = st.session_state.get('jira_service')
 
         stored_epics = chroma.get_epics_by_project(project_key)
         if stored_epics:
-            features = [_epic_to_feature_dict(e) for e in stored_epics]
+            print(f"Project {project_key}: found {len(stored_epics)} cached epic(s)/feature(s) in ChromaDB.")
+            features = [_epic_to_feature_dict(e, chroma=chroma, jira_service=jira_service) for e in stored_epics]
+            for f in features:
+                print(f"  Epic/Feature {f['key']} ({f['name']}): {f['stories']} stories, "
+                      f"{int(f['coverage'] * 100)}% coverage")
         else:
-            jira_service = st.session_state.get('jira_service')
             if jira_service is not None:
                 raw_epics = jira_service.get_epics_for_project(project_key)
+                print(f"Project {project_key}: fetched {len(raw_epics)} epic(s)/feature(s) live from Jira.")
                 for epic in raw_epics:
                     epic_key = epic.get('key', '')
                     fields = epic.get('fields', {}) or {}
                     epic_name = fields.get('summary', epic_key)
-                    description = fields.get('description', '') or ''
-                    if isinstance(description, dict):
-                        # Jira may return description as Atlassian Document Format
-                        description = ''
+                    description = jira_service._extract_text_from_adf(fields.get('description', '')) or ''
                     status = (fields.get('status') or {}).get('name', 'To Do')
+
+                    try:
+                        story_count = len(jira_service.get_stories_in_epic(epic_key))
+                    except Exception:
+                        story_count = 0
 
                     chroma.store_epic(
                         epic_key=epic_key,
@@ -112,17 +158,23 @@ def _get_features_for_project(project_key):
                         description=description,
                         status=status,
                         project_key=project_key,
+                        story_count=story_count,
                     )
+                    story_count, coverage = _epic_coverage_stats(
+                        chroma, epic_key, jira_service=jira_service, fallback_story_count=story_count
+                    )
+                    print(f"  Epic/Feature {epic_key} ({epic_name}): {story_count} stories under it, "
+                          f"{int(coverage * 100)}% coverage")
                     features.append({
                         "key": epic_key,
                         "name": epic_name,
-                        "desc": description or "No description",
-                        "stories": 0,
-                        "coverage": 0.0,
+                        "stories": story_count,
+                        "coverage": coverage,
                         "status": status,
                     })
-    except Exception:
-        features = MOCK_FEATURES.get(project_key, [])
+    except Exception as e:
+        print(f"Failed to load features for project {project_key}: {e}")
+        features = []
 
     cache[project_key] = features
     return features
@@ -292,7 +344,7 @@ def _get_stories_for_feature(project_key, feature_key):
                         "labels": labels,
                     })
     except Exception:
-        stories = MOCK_STORIES.get(feature_key, [])
+        stories = []
 
     cache[feature_key] = stories
     return stories
@@ -538,6 +590,19 @@ def display_test_case_generator_wizard():
             else:
                 _render_review_test_cases()
 
+        # The "Check & generate" button on the story-selection screen only sets
+        # st.session_state.wiz_dialog - the actual dialog must be rendered here,
+        # in the wizard dispatcher, regardless of which step is active. It was
+        # previously only wired up inside _render_generation_history(), which
+        # is never shown while wiz_view == 'wizard', so clicking the button
+        # appeared to do nothing.
+        if st.session_state.wiz_dialog == 'fetch_from_jira':
+            _dialog_fetch_from_jira()
+        elif st.session_state.wiz_dialog == 'story_available':
+            _dialog_story_available()
+        elif st.session_state.wiz_dialog == 'tests_exist':
+            _dialog_tests_exist()
+
 
 def _render_overview():
     st.markdown('<div class="wiz-kicker">Workspace</div>', unsafe_allow_html=True)
@@ -548,7 +613,7 @@ def _render_overview():
     stats = [
         ("Projects", str(len(_get_projects()))),
         ("Test cases in library", str(sum(len(v) for v in MOCK_EXISTING_TESTS.values()))),
-        ("Stories tracked", str(sum(p['stories'] for p in _get_projects()))),
+        ("Stories tracked", str(sum(p.get('stories') or 0 for p in _get_projects()))),
     ]
     for col, (label, value) in zip(cols, stats):
         with col:
@@ -591,13 +656,6 @@ def _render_generation_history():
         st.session_state.wiz_view = 'wizard'
         st.rerun()
 
-    if st.session_state.wiz_dialog == 'fetch_from_jira':
-        _dialog_fetch_from_jira()
-    elif st.session_state.wiz_dialog == 'story_available':
-        _dialog_story_available()
-    elif st.session_state.wiz_dialog == 'tests_exist':
-        _dialog_tests_exist()
-
 
 def _render_select_project():
     st.markdown('<div class="wiz-kicker">AI-powered quality assurance</div>', unsafe_allow_html=True)
@@ -615,6 +673,22 @@ def _render_select_project():
             st.rerun()
 
     all_projects = _get_projects()
+
+    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+    left, right = st.columns([3, 1])
+    with left:
+        if st.session_state.wiz_project:
+            proj = next(p for p in all_projects if p['key'] == st.session_state.wiz_project)
+            st.markdown(f"**{proj['name']} selected**")
+        else:
+            st.caption("Select a project to continue")
+    with right:
+        if st.button("Continue to features", type="primary", use_container_width=True,
+                      disabled=not st.session_state.wiz_project, key="wiz_continue_to_features"):
+            st.session_state.wiz_step = 1
+            st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
     st.markdown(f"**Select a project** &nbsp; `{len(all_projects)}`")
 
     projects = [p for p in all_projects if query.lower() in p['name'].lower() or query.lower() in p['key'].lower()] if query else all_projects
@@ -636,21 +710,6 @@ def _render_select_project():
                              type="primary" if selected else "secondary", use_container_width=True):
                     st.session_state.wiz_project = proj['key']
                     st.rerun()
-
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, right = st.columns([3, 1])
-    with left:
-        if st.session_state.wiz_project:
-            proj = next(p for p in all_projects if p['key'] == st.session_state.wiz_project)
-            st.markdown(f"**{proj['name']} selected**")
-        else:
-            st.caption("Select a project to continue")
-    with right:
-        if st.button("Continue to features", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_project, key="wiz_continue_to_features"):
-            st.session_state.wiz_step = 1
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 def _render_select_feature():
@@ -678,6 +737,26 @@ def _render_select_feature():
             st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
+    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+    left, back_col, right = st.columns([3, 1, 1])
+    with left:
+        if st.session_state.wiz_feature:
+            feat = next(f for f in features if f['key'] == st.session_state.wiz_feature)
+            st.markdown(f"**{feat['name']} &middot; {feat['stories']} stories**")
+        else:
+            st.caption("Select a feature to continue")
+    with back_col:
+        if st.button("Back to projects", use_container_width=True, key="wiz_back_to_projects"):
+            st.session_state.wiz_step = 0
+            st.rerun()
+    with right:
+        if st.button("Continue to stories", type="primary", use_container_width=True,
+                      disabled=not st.session_state.wiz_feature, key="wiz_continue_to_stories"):
+            st.session_state.wiz_step = 2
+            st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown('<div class="wiz-section-heading">FEATURE LIST</div>', unsafe_allow_html=True)
     feat_title_col, feat_refresh_col = st.columns([3, 2])
     with feat_title_col:
         st.markdown(f"**Features in {proj['name']}** &nbsp; `{len(features)}`")
@@ -699,8 +778,7 @@ def _render_select_feature():
             c1, c2, c3, c4 = st.columns([4, 1.5, 2, 1.5])
             with c1:
                 st.markdown(
-                    f'<div class="wiz-card-title">{feat["name"]} <span class="wiz-meta">{feat["key"]}</span></div>'
-                    f'<div class="wiz-card-sub">{feat["desc"]}</div>',
+                    f'<div class="wiz-card-title">{feat["name"]} <span class="wiz-meta">{feat["key"]}</span></div>',
                     unsafe_allow_html=True
                 )
             with c2:
@@ -713,26 +791,8 @@ def _render_select_feature():
                 if st.button("Select", key=f"wiz_feat_{feat['key']}", use_container_width=True,
                              type="primary" if st.session_state.wiz_feature == feat['key'] else "secondary"):
                     st.session_state.wiz_feature = feat['key']
+                    print(f"Selected feature: {feat['key']} - {feat['name']}")
                     st.rerun()
-
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, back_col, right = st.columns([3, 1, 1])
-    with left:
-        if st.session_state.wiz_feature:
-            feat = next(f for f in features if f['key'] == st.session_state.wiz_feature)
-            st.markdown(f"**{feat['name']} &middot; {feat['stories']} stories**")
-        else:
-            st.caption("Select a feature to continue")
-    with back_col:
-        if st.button("Back to projects", use_container_width=True, key="wiz_back_to_projects"):
-            st.session_state.wiz_step = 0
-            st.rerun()
-    with right:
-        if st.button("Continue to stories", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_feature, key="wiz_continue_to_stories"):
-            st.session_state.wiz_step = 2
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 def _render_select_story():
@@ -745,6 +805,34 @@ def _render_select_story():
     st.markdown('<div class="wiz-subtitle">Choose a story to check its requirements and existing test cases in the database.</div>', unsafe_allow_html=True)
     _render_stepper(2)
 
+    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+    left, count_col, back_col, right = st.columns([2.2, 1.3, 1, 1])
+    with left:
+        if st.session_state.wiz_story:
+            st.markdown(f"**{st.session_state.wiz_story} selected**")
+        else:
+            st.caption("Select a story to continue")
+    with count_col:
+        st.selectbox("Number of test cases to generate", [3, 5, 8, 10, 15],
+                     index=[3, 5, 8, 10, 15].index(st.session_state.get('wiz_test_case_count', 5)),
+                     key="wiz_test_case_count")
+    with back_col:
+        if st.button("Back to features", use_container_width=True, key="wiz_back_to_features"):
+            st.session_state.wiz_step = 1
+            st.rerun()
+    with right:
+        if st.button("Check & generate", type="primary", use_container_width=True,
+                      disabled=not st.session_state.wiz_story, key="wiz_check_and_generate"):
+            sel_story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
+            if not sel_story['in_db']:
+                st.session_state.wiz_dialog = 'fetch_from_jira'
+            elif sel_story['tests'] == 0:
+                st.session_state.wiz_dialog = 'story_available'
+            else:
+                st.session_state.wiz_dialog = 'tests_exist'
+            st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
     proj_col, feat_col = st.columns(2)
     with proj_col:
         st.caption("PROJECT")
@@ -756,6 +844,7 @@ def _render_select_story():
     list_col, preview_col = st.columns([3, 2])
 
     with list_col:
+        st.markdown('<div class="wiz-section-heading">USER STORIES</div>', unsafe_allow_html=True)
         story_title_col, story_refresh_col = st.columns([3, 2])
         with story_title_col:
             st.markdown(f"**User stories** &nbsp; `{len(stories)}`")
@@ -785,9 +874,11 @@ def _render_select_story():
             if st.button(label, key=f"wiz_story_row_{story['id']}", use_container_width=True,
                          type="primary" if is_selected else "secondary"):
                 st.session_state.wiz_story = story['id']
+                print(f"Selected story: {story['id']} - {story['title']}")
                 st.rerun()
 
     with preview_col:
+        st.markdown('<div class="wiz-section-heading">STORY PREVIEW</div>', unsafe_allow_html=True)
         st.markdown("**Story preview**")
         story = next((s for s in stories if s['id'] == st.session_state.wiz_story), None) \
             if st.session_state.wiz_story else None
@@ -835,30 +926,6 @@ def _render_select_story():
                 st.caption("Database - synced" if story['in_db'] else "Not yet imported")
         else:
             st.caption("Select a story on the left to preview its details here.")
-
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, back_col, right = st.columns([3, 1, 1])
-    with left:
-        if st.session_state.wiz_story:
-            st.markdown(f"**{st.session_state.wiz_story} selected**")
-        else:
-            st.caption("Select a story to continue")
-    with back_col:
-        if st.button("Back to features", use_container_width=True, key="wiz_back_to_features"):
-            st.session_state.wiz_step = 1
-            st.rerun()
-    with right:
-        if st.button("Check & generate", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_story, key="wiz_check_and_generate"):
-            story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
-            if not story['in_db']:
-                st.session_state.wiz_dialog = 'fetch_from_jira'
-            elif story['tests'] == 0:
-                st.session_state.wiz_dialog = 'story_available'
-            else:
-                st.session_state.wiz_dialog = 'tests_exist'
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
 
 
 def _current_story():
@@ -970,6 +1037,76 @@ def _selector_pill_row():
         st.markdown(f"**{story['id']} - {story['title']}**")
 
 
+def _run_ai_generation(story, feat, project_key, num_test_cases=5):
+    """Generate real test cases via Azure OpenAI (AITestGenerator), using all
+    stories/test cases already stored under this feature (epic) as context -
+    same approach used in the main app's "Based on Feature Table" method.
+
+    Returns a list of dicts shaped for the review screen (`_render_review_test_cases`):
+    id, title, priority, type, preconditions, steps, test_data, expected.
+    """
+    from ai_test_generator import AITestGenerator
+    from chroma_storage import ChromaTestCaseStorage
+
+    print(f"[WIZ-GEN] Starting AI generation for story={story.get('id')} feature={feat.get('key')} project={project_key}")
+
+    chroma = ChromaTestCaseStorage()
+
+    new_story = {
+        'story_key': story['id'],
+        'title': story['title'],
+        'description': story.get('description', ''),
+        'acceptance_criteria': "\n".join(story.get('ac', [])),
+    }
+
+    try:
+        feature_stories = chroma.get_stories_by_epic(feat['key'])
+    except Exception as e:
+        print(f"[WIZ-GEN] get_stories_by_epic failed: {e}")
+        feature_stories = []
+    try:
+        feature_tests = chroma.get_test_cases_by_epic(feat['key'])
+    except Exception as e:
+        print(f"[WIZ-GEN] get_test_cases_by_epic failed: {e}")
+        feature_tests = []
+
+    print(f"[WIZ-GEN] Context: {len(feature_stories)} similar stories, {len(feature_tests)} similar test cases. Calling AITestGenerator.generate_test_cases()...")
+
+    ai_generator = AITestGenerator()
+    gen_result = ai_generator.generate_test_cases(
+        new_story=new_story,
+        similar_stories=feature_stories,
+        similar_test_cases=feature_tests,
+        num_test_cases=num_test_cases,
+        use_full_context=True,
+    )
+
+    print(f"[WIZ-GEN] AITestGenerator returned success={gen_result.get('success')}, "
+          f"num_test_cases={len(gen_result.get('test_cases', []) or [])}, error={gen_result.get('error')}")
+
+    if not gen_result.get('success'):
+        raise RuntimeError(gen_result.get('error', 'Unknown error generating test cases'))
+
+    tests = []
+    for idx, tc in enumerate(gen_result.get('test_cases', []), 1):
+        steps = tc.get('steps', []) or []
+        steps_lines = [f"{s.get('Step', i + 1)}. {s.get('Action', '')}" for i, s in enumerate(steps)]
+        data_lines = [s.get('Data', '') for s in steps if s.get('Data')]
+        expected_lines = [s.get('Expected Result', '') for s in steps if s.get('Expected Result')]
+        tests.append({
+            "id": f"{story['id']}_AI_TC{idx:03d}",
+            "title": tc.get('title', f'Test Case {idx}'),
+            "priority": "Medium",
+            "type": "Functional",
+            "preconditions": "",
+            "steps": "\n".join(steps_lines),
+            "steps_raw": steps,
+            "test_data": "; ".join(data_lines),
+            "expected": "\n".join(expected_lines),
+        })
+    return tests
+
+
 def _render_generation_progress():
     proj, feat, story = _current_story()
 
@@ -1022,10 +1159,27 @@ def _render_generation_progress():
 
             if not st.session_state.get('wiz_gen_started'):
                 st.session_state.wiz_gen_started = True
-                for i in range(n):
+                for i in range(n - 1):
                     pct = int(((i + 1) / n) * 100)
                     render_state(i, pct, (i + 1) * 2)
-                    time.sleep(0.5)
+                    time.sleep(0.4)
+                render_state(n - 1, 95, n * 2)
+
+                try:
+                    num_test_cases = st.session_state.get('wiz_test_case_count', 5)
+                    print(f"[WIZ-GEN] 'Check & generate' flow reached generation step, requesting {num_test_cases} test case(s)...")
+                    tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=num_test_cases)
+                    st.session_state.wiz_tests = tests
+                    st.session_state.wiz_tests_story = story['id']
+                    st.session_state.wiz_gen_error = None
+                    print(f"[WIZ-GEN] Generation succeeded with {len(tests)} test case(s).")
+                except Exception as e:
+                    import traceback
+                    print(f"[WIZ-GEN] Generation FAILED: {e}")
+                    traceback.print_exc()
+                    st.session_state.wiz_gen_error = str(e)
+
+                render_state(n - 1, 100, n * 2)
                 st.session_state.wiz_substep = 'review'
                 st.rerun()
             else:
@@ -1050,8 +1204,103 @@ def _render_generation_progress():
         )
 
 
+def _tc_steps_list(tc):
+    """Return a list of {Step, Action, Data, Expected Result} dicts for a reviewed
+    test case, preferring the structured steps captured at generation time
+    (`steps_raw`) and falling back to a single synthesized step for mock/edited data."""
+    steps_raw = tc.get("steps_raw")
+    if steps_raw:
+        return steps_raw
+    return [{
+        "Step": 1,
+        "Action": tc.get("steps", ""),
+        "Data": tc.get("test_data", ""),
+        "Expected Result": tc.get("expected", ""),
+    }]
+
+
+def _build_excel_bytes(tests, story_id):
+    """Build an in-memory Excel workbook (one row per step) for the given
+    approved test cases, matching the export format used in app.py."""
+    import pandas as pd
+    from io import BytesIO
+
+    rows = []
+    rec_id = 1
+    for tc_idx, tc in enumerate(tests, 1):
+        steps = _tc_steps_list(tc)
+        for step_idx, step in enumerate(steps, 1):
+            rows.append({
+                'RecID': rec_id,
+                'Story ID': story_id,
+                'Test Case ID': tc.get('id', ''),
+                'Title': tc.get('title', '') if step_idx == 1 else '',
+                'Step #': step.get('Step', step_idx),
+                'Action': step.get('Action', ''),
+                'Data': step.get('Data', ''),
+                'Expected Result': step.get('Expected Result', ''),
+            })
+            rec_id += 1
+        if tc_idx < len(tests):
+            rows.append({k: '' for k in ['RecID', 'Story ID', 'Test Case ID', 'Title', 'Step #', 'Action', 'Data', 'Expected Result']})
+
+    df = pd.DataFrame(rows)
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine='openpyxl') as writer:
+        df.to_excel(writer, sheet_name='Test Cases', index=False)
+        worksheet = writer.sheets['Test Cases']
+        for idx, col in enumerate(df.columns):
+            max_length = max(df[col].astype(str).apply(len).max(), len(col)) + 2
+            worksheet.column_dimensions[chr(65 + idx)].width = min(max_length, 80)
+    return output.getvalue()
+
+
+def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
+    """Persist the story and its approved test cases (with steps) into ChromaDB,
+    tagged with project/feature, matching the storage pattern used in app.py."""
+    from chroma_storage import ChromaTestCaseStorage
+
+    chroma = ChromaTestCaseStorage()
+    try:
+        chroma.store_story(
+            story_key=story['id'],
+            summary=story.get('title', ''),
+            description=story.get('description', ''),
+            test_case_count=len(approved_tests),
+            update_existing=True,
+            acceptance_criteria="\n".join(story.get('ac', [])),
+            epic_key=feat.get('key'),
+            project_key=proj.get('key'),
+        )
+        for tc in approved_tests:
+            chroma.store_test_case_with_steps(
+                test_key=tc.get('id', ''),
+                story_key=story['id'],
+                summary=tc.get('title', ''),
+                steps=_tc_steps_list(tc),
+                update_existing=True,
+                project_key=proj.get('key'),
+                feature_id=feat.get('key'),
+                feature_name=feat.get('name'),
+            )
+    except Exception as e:
+        print(f"Failed to save approved test cases to ChromaDB: {e}")
+        raise
+
+
 def _render_review_test_cases():
     proj, feat, story = _current_story()
+
+    gen_error = st.session_state.get('wiz_gen_error')
+    if gen_error:
+        st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+        st.markdown('<div class="wiz-title">Generation failed</div>', unsafe_allow_html=True)
+        st.error(f"Could not generate test cases: {gen_error}")
+        if st.button("Back to story", key="wiz_gen_error_back"):
+            st.session_state.wiz_gen_error = None
+            st.session_state.wiz_step = 2
+            st.rerun()
+        return
 
     if 'wiz_tests' not in st.session_state or st.session_state.get('wiz_tests_story') != story['id']:
         st.session_state.wiz_tests = [dict(t) for t in MOCK_GENERATED_TESTS]
@@ -1074,9 +1323,10 @@ def _render_review_test_cases():
         unsafe_allow_html=True
     )
 
+    st.markdown('<div class="wiz-section-heading">REVIEW & APPROVE</div>', unsafe_allow_html=True)
     for i, tc in enumerate(st.session_state.wiz_tests):
         with st.container(border=True):
-            head_col, badge_col = st.columns([4, 2])
+            head_col, badge_col, approve_col = st.columns([4, 1.6, 1.2])
             with head_col:
                 st.markdown(f'<div class="wiz-card-title">{tc["id"]} &middot; {tc["title"]}</div>', unsafe_allow_html=True)
             with badge_col:
@@ -1086,6 +1336,8 @@ def _render_review_test_cases():
                     f'<span class="type-chip">{tc["type"]}</span></div>',
                     unsafe_allow_html=True
                 )
+            with approve_col:
+                tc["approved"] = st.checkbox("Approve", value=tc.get("approved", True), key=f"tc_approve_{i}")
 
             with st.expander("Edit details", expanded=False):
                 tc["preconditions"] = st.text_area("Preconditions", tc["preconditions"], key=f"tc_pre_{i}")
@@ -1103,6 +1355,10 @@ def _render_review_test_cases():
                                                if tc["type"] in ["Functional", "Negative", "Boundary", "Regression"] else 0,
                                                key=f"tc_type_{i}")
 
+    approved_tests = [t for t in st.session_state.wiz_tests if t.get("approved", True)]
+
+    st.markdown('<div class="wiz-section-heading">ACTIONS</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="wiz-meta">{len(approved_tests)} of {len(st.session_state.wiz_tests)} test cases approved</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
     back_col, regen_col, export_col, save_col = st.columns([1, 1, 1, 1])
     with back_col:
@@ -1115,10 +1371,26 @@ def _render_review_test_cases():
             st.session_state.wiz_gen_started = False
             st.rerun()
     with export_col:
-        st.button("Export to Excel", use_container_width=True, key="wiz_review_export")
+        try:
+            excel_bytes = _build_excel_bytes(approved_tests, story['id'])
+            from datetime import datetime
+            st.download_button(
+                "Export to Excel",
+                data=excel_bytes,
+                file_name=f"test_cases_{story['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key="wiz_review_export",
+                disabled=len(approved_tests) == 0,
+            )
+        except Exception as e:
+            st.button("Export to Excel", use_container_width=True, disabled=True, key="wiz_review_export_disabled",
+                       help=f"Export failed: {e}")
     with save_col:
-        if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_review_save"):
-            st.success(f"Saved {len(st.session_state.wiz_tests)} test cases for {story['id']}.")
+        if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_review_save",
+                      disabled=len(approved_tests) == 0):
+            _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
+            st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
     st.markdown('</div>', unsafe_allow_html=True)
 
 
