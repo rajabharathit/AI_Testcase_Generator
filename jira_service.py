@@ -77,6 +77,32 @@ class JiraService:
         except requests.exceptions.RequestException as e:
             raise Exception(f"API request failed: {str(e)}")
     
+    def get_all_projects(self) -> List[Dict]:
+        """
+        Get all projects visible to the authenticated user
+
+        Returns:
+            List of project dicts (key, name, etc.)
+        """
+        endpoint = "/rest/api/3/project/search"
+        all_projects = []
+        start_at = 0
+        max_results = 50
+
+        while True:
+            result = self._make_request("GET", endpoint, params={
+                "startAt": start_at,
+                "maxResults": max_results
+            })
+            values = result.get("values", [])
+            all_projects.extend(values)
+
+            if result.get("isLast", True) or not values:
+                break
+            start_at += max_results
+
+        return all_projects
+
     def get_sprint(self, sprint_id: int) -> Dict:
         """
         Get sprint details
@@ -162,16 +188,21 @@ class JiraService:
                 raise e
 
     def search_issues(self, jql: str, start_at: int = 0, max_results: int = 50,
-                     fields: List[str] = None, expand: List[str] = None) -> Dict:
+                     fields: List[str] = None, expand: List[str] = None,
+                     nextPageToken: str = None) -> Dict:
         """
         Search for issues using JQL
 
         Args:
             jql: JQL query string
-            start_at: Starting index for pagination
-            max_results: Maximum results to return
+            start_at: Starting index for pagination (ignored by the new
+                search/jql endpoint once nextPageToken is used)
+            max_results: Maximum results to return per page
             fields: List of fields to return
             expand: List of entities to expand
+            nextPageToken: Token returned by a previous call, used to fetch
+                the next page of results (new search/jql API paginates via
+                this token rather than startAt/total)
 
         Returns:
             Search results with pagination info
@@ -188,6 +219,8 @@ class JiraService:
             params["fields"] = ",".join(fields) if isinstance(fields, list) else fields
         if expand:
             params["expand"] = ",".join(expand) if isinstance(expand, list) else expand
+        if nextPageToken:
+            params["nextPageToken"] = nextPageToken
 
         # Make GET request to API v3 search/jql endpoint
         url = f"{self.base_url}/rest/api/3/search/jql"
@@ -309,7 +342,12 @@ class JiraService:
             raise Exception(f"Error finding similar stories: {str(e)}")
 
     def _extract_text_from_adf(self, adf_content) -> str:
-        """Extract plain text from Atlassian Document Format"""
+        """Extract plain text from Atlassian Document Format.
+
+        Preserves block-level structure (paragraphs, headings, list items)
+        as separate lines so downstream code can split sections like
+        "Description" and "Acceptance Criteria" reliably.
+        """
         if not adf_content:
             return ''
 
@@ -319,21 +357,35 @@ class JiraService:
         if not isinstance(adf_content, dict):
             return str(adf_content)
 
-        text_parts = []
+        BLOCK_TYPES = {'paragraph', 'heading', 'listItem', 'codeBlock', 'blockquote'}
 
-        def extract_text(node):
+        lines = []
+        current_run = []
+
+        def flush():
+            if current_run:
+                lines.append(''.join(current_run).strip())
+                current_run.clear()
+
+        def walk(node):
             if isinstance(node, dict):
-                if node.get('type') == 'text':
-                    text_parts.append(node.get('text', ''))
+                node_type = node.get('type')
+                if node_type == 'text':
+                    current_run.append(node.get('text', ''))
+                elif node_type == 'hardBreak':
+                    flush()
                 elif 'content' in node:
                     for child in node['content']:
-                        extract_text(child)
+                        walk(child)
+                    if node_type in BLOCK_TYPES:
+                        flush()
             elif isinstance(node, list):
                 for item in node:
-                    extract_text(item)
+                    walk(item)
 
-        extract_text(adf_content)
-        return ' '.join(text_parts)
+        walk(adf_content)
+        flush()
+        return '\n'.join(line for line in lines if line)
 
     def _calculate_ai_similarity(self, current_story_content: str, candidate_stories: List[Dict], max_results: int) -> List[Dict]:
         """Calculate semantic similarity using Azure OpenAI embeddings"""
@@ -585,6 +637,43 @@ class JiraService:
             print(f"Error fetching epic {epic_key}: {e}")
             return None
 
+    def get_epics_for_project(self, project_key: str, max_results: int = 100) -> List[Dict]:
+        """
+        Get all Epics for a given project (fetches every page, no count cap).
+
+        Args:
+            project_key: Jira project key (e.g. 'AGRDIG')
+            max_results: Page size per request (Jira Cloud hard limit is 100)
+
+        Returns:
+            List of epic issues (raw Jira issue dicts)
+        """
+        try:
+            jql = f'project = {project_key} AND issuetype = Epic ORDER BY created DESC'
+            all_epics = []
+            next_page_token = None
+
+            while True:
+                result = self.search_issues(
+                    jql=jql,
+                    max_results=max_results,
+                    fields=['summary', 'description', 'status'],
+                    nextPageToken=next_page_token
+                )
+                issues = result.get('issues', [])
+                if not issues:
+                    break
+                all_epics.extend(issues)
+
+                next_page_token = result.get('nextPageToken')
+                if not next_page_token:
+                    break
+
+            return all_epics
+        except Exception as e:
+            print(f"Error fetching epics for project {project_key}: {e}")
+            return []
+
     def get_stories_in_epic(self, epic_key: str,
                            max_results: int = 100) -> List[Dict]:
         """
@@ -609,14 +698,14 @@ class JiraService:
 
             for jql in jql_queries:
                 try:
-                    start_at = 0
+                    next_page_token = None
 
                     while True:
                         result = self.search_issues(
                             jql=jql,
-                            start_at=start_at,
                             max_results=max_results,
-                            fields=['*all']  # Request all fields
+                            fields=['*all'],  # Request all fields
+                            nextPageToken=next_page_token
                         )
 
                         if not result or 'issues' not in result:
@@ -634,12 +723,10 @@ class JiraService:
                                 if not any(s.get('key') == issue_key for s in all_stories):
                                     all_stories.append(issue)
 
-                        # Check if there are more results
-                        total = result.get('total', 0)
-                        if start_at + max_results >= total:
+                        # Check if there are more pages
+                        next_page_token = result.get('nextPageToken')
+                        if not next_page_token:
                             break
-
-                        start_at += max_results
 
                     # If we found stories, no need to try other queries
                     if all_stories:

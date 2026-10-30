@@ -159,12 +159,13 @@ Acceptance Criteria:
     def generate_next_clarifying_question(self,
                                          new_story: Dict,
                                          similar_stories: Optional[List[Dict]] = None,
-                                         qa_history: Optional[List[Dict]] = None) -> Dict:
+                                         qa_history: Optional[List[Dict]] = None,
+                                         max_questions: int = 3) -> Dict:
         """
         Ask the AI, one question at a time, whether it still needs more information
         before it can write good test cases for this story. The AI sees everything
         asked and answered so far and decides dynamically whether another question
-        is needed - there is no fixed number of questions.
+        is needed, but is capped at a small number of the most important questions.
 
         Args:
             new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
@@ -172,6 +173,8 @@ Acceptance Criteria:
             qa_history: Optional list of {'question': str, 'answer': str} already asked/answered
                         in this session, used so the AI doesn't repeat itself and can decide
                         if it is now satisfied or still needs clarification.
+            max_questions: Hard cap on how many questions can be asked in this session
+                        (default: 3). Once this many have been asked, no more are requested.
 
         Returns:
             Dictionary:
@@ -183,38 +186,60 @@ Acceptance Criteria:
                 'error': str (only if success is False)
             }
         """
-        system_prompt = """You are an expert QA Engineer preparing to write test cases for a user story.
+        asked_count = len(qa_history) if qa_history else 0
+        if asked_count >= max_questions:
+            return {
+                'success': True,
+                'needs_more': False,
+                'question': None,
+                'reasoning': f'Reached the limit of {max_questions} clarifying questions.'
+            }
+
+        remaining = max_questions - asked_count
+
+        system_prompt = f"""You are an expert QA Engineer preparing to write test cases for a real user story.
 
 You are having a short back-and-forth with the person who requested the test cases.
-You may ask as many or as few questions as you genuinely need - there is no fixed limit.
-After each answer, decide whether you now have enough information, or whether you still
-have a genuine doubt that would materially change the test cases you write (for example:
-unclear acceptance criteria, missing input validation rules, unspecified error messages,
-ambiguous user roles/permissions, unclear data formats, missing edge-case behavior,
-unclear platform/device scope, etc.)
+You may ask AT MOST {max_questions} questions in total for this story, and only {remaining}
+remain. Be selective: only ask about the handful of things that would genuinely change
+what you write. Do not use up questions on anything you can reasonably infer from the
+story, its acceptance criteria, or the similar stories provided.
+
+Good questions are concrete and grounded in THIS specific story - reference the actual
+feature, field, button, role, or scenario named in the story instead of asking generic,
+templated, or boilerplate questions (do NOT default to asking about platform/device
+scope, browsers, or user roles unless the story text itself makes that genuinely
+ambiguous). Examples of realistic, high-value questions:
+- "What should happen if the user submits the form with the Email field left blank?"
+- "Should an admin be able to override this approval step?"
+- "Is the 10-item limit mentioned in the AC a hard cap or a soft warning?"
+Avoid vague or generic questions like "What platform is this for?" or "What are the
+edge cases?" unless the story truly gives no clue.
 
 Only ask another question if the ambiguity would actually change what you write and you
 cannot reasonably infer the answer from the story or the answers already given. Do not
 repeat a question already asked. Do not invent questions just to have something to ask.
-As soon as you have enough information, set "needs_more" to false.
+As soon as you have enough information (or have asked the most important questions),
+set "needs_more" to false - prefer fewer, sharper questions over using up the full budget.
 
 If you do need another question, keep it SHORT and CLEAR:
 - One single sentence
 - Plain, simple language - no jargon, no parenthetical examples, no sub-clauses.
-- Ask about exactly ONE thing.
+- Ask about exactly ONE concrete thing from this story.
 - A busy reader should be able to read and answer it in a few seconds.
 
 For the question, if there are reasonable discrete choices the user could pick from
-(for example platforms, user roles, yes/no, specific formats), include them as a short
-"options" list so the user can pick one quickly instead of typing. If the question is
-open-ended and has no sensible fixed choices, leave "options" as an empty list.
+(for example specific values, yes/no, named options mentioned in the story), include
+them as a short "options" list so the user can pick one quickly instead of typing. If
+the question is open-ended and has no sensible fixed choices, leave "options" as an
+empty list.
 
 Return ONLY a JSON object in this exact format:
-{
+{{
   "needs_more": true or false,
   "reasoning": "brief explanation of why another question is (or is not) needed",
-  "question": {"question": "question text", "options": ["option 1", "option 2", ...]}
-}
+  "question": {{"question": "question text", "options": ["option 1", "option 2", ...]}}
+}}
 If "needs_more" is false, set "question" to null."""
 
         similar_context = ""

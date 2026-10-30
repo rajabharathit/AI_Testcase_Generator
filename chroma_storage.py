@@ -706,24 +706,33 @@ class ChromaTestCaseStorage:
     # ========== EPIC OPERATIONS ==========
 
     def store_epic(self, epic_key: str, epic_name: str,
-                   description: str = "", status: str = "Active") -> bool:
+                   description: str = "", status: str = "Active",
+                   project_key: str = None, story_count: int = None) -> bool:
         """Store epic in ChromaDB"""
         try:
             cleaned_desc = self._clean_text(description)
             document = f"{epic_name} {cleaned_desc}"
 
+            existing = self.get_epic(epic_key)
+
+            metadata = {
+                "epic_key": epic_key,
+                "epic_name": epic_name,
+                "description": cleaned_desc,
+                "status": status,
+                "story_count": str(story_count) if story_count is not None else (existing.get("story_count", "0") if existing else "0"),
+                "test_case_count": existing.get("test_case_count", "0") if existing else "0",
+                "created_date": existing.get("created_date", datetime.now().isoformat()) if existing else datetime.now().isoformat(),
+                "last_updated": datetime.now().isoformat()
+            }
+            if project_key:
+                metadata["project_key"] = project_key
+            elif existing and existing.get("project_key"):
+                metadata["project_key"] = existing["project_key"]
+
             self.epics.upsert(
                 ids=[f"epic_{epic_key}"],
-                metadatas=[{
-                    "epic_key": epic_key,
-                    "epic_name": epic_name,
-                    "description": cleaned_desc,
-                    "status": status,
-                    "story_count": "0",
-                    "test_case_count": "0",
-                    "created_date": datetime.now().isoformat(),
-                    "last_updated": datetime.now().isoformat()
-                }],
+                metadatas=[metadata],
                 documents=[document]
             )
             return True
@@ -775,6 +784,24 @@ class ChromaTestCaseStorage:
         except Exception as e:
             print(f"Error getting all epics: {e}")
             return []
+
+    def get_epics_by_project(self, project_key: str) -> List[Dict]:
+        """Get all epics (features) stored for a specific project"""
+        try:
+            results = self.epics.get(where={"project_key": project_key})
+            return results['metadatas'] if results and results['metadatas'] else []
+        except Exception as e:
+            print(f"Error getting epics for project {project_key}: {e}")
+            return []
+
+    def delete_epics_by_project(self, project_key: str) -> bool:
+        """Delete all cached epics for a project, forcing a fresh fetch from Jira next time."""
+        try:
+            self.epics.delete(where={"project_key": project_key})
+            return True
+        except Exception as e:
+            print(f"Error deleting epics for project {project_key}: {e}")
+            return False
 
     # ========== FEATURE OPERATIONS ==========
     # A "feature" groups stories and test cases under a Project, so users can

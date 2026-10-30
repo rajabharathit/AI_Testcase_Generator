@@ -26,7 +26,7 @@ logging.getLogger('streamlit.dataframe_util').setLevel(logging.ERROR)
 st.set_page_config(
     page_title="AI Test Case Generator",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
 
@@ -1728,33 +1728,14 @@ def display_search_section(jira_service: JiraService):
 
 def main():
     """Main application function"""
-    st.title("AI Test Case Generator")
-    st.markdown("---")
-
     # Initialize session state
     initialize_session_state()
 
     # Setup Jira connection
     is_connected = setup_jira_connection()
 
-    if not is_connected:
-        st.error(
-            "Could not connect to Jira. Please check the Jira URL, email, and API "
-            "token configured in the environment/.env file."
-        )
-        return
-
-    # Create tabs for different sections
-    tab1, tab2 = st.tabs([
-        "AI Test Generator",
-        "Import Data"
-    ])
-
-    with tab1:
-        display_ai_test_generator_section()
-
-    with tab2:
-        display_story_import_section()
+    from test_case_generator_ui import render_app_shell
+    render_app_shell(is_connected)
 
 
 def display_feature_management_section():
@@ -2491,7 +2472,8 @@ def display_ai_test_generator_section():
                         clarifier = AITestGenerator()
                         with st.spinner("Checking if anything needs clarification before generating..."):
                             next_q_result = clarifier.generate_next_clarifying_question(
-                                story, context_stories, st.session_state.ai_clarify_qa_history
+                                story, context_stories, st.session_state.ai_clarify_qa_history,
+                                max_questions=3
                             )
                         if next_q_result.get('success') and next_q_result.get('needs_more') and next_q_result.get('question'):
                             st.session_state.ai_clarify_current_question = next_q_result['question']

@@ -40,21 +40,23 @@ class AITestGenerationWorkflow:
         return self.ai_generator.generate_clarifying_questions(story, similar_stories)
 
     def get_next_clarifying_question(self, story: Dict, similar_stories: Optional[List[Dict]] = None,
-                                      qa_history: Optional[List[Dict]] = None) -> Dict:
+                                      qa_history: Optional[List[Dict]] = None,
+                                      max_questions: int = 3) -> Dict:
         """
         Thin wrapper around AITestGenerator.generate_next_clarifying_question, used to
         ask one clarifying question at a time and decide dynamically whether another
-        is needed based on the answers given so far.
+        is needed based on the answers given so far, capped at max_questions total.
 
         Args:
             story: Story details dict (story_key, title, description, acceptance_criteria)
             similar_stories: Optional similar stories for extra context
             qa_history: Optional list of {'question': str, 'answer': str} already asked/answered
+            max_questions: Hard cap on total questions asked for this story (default: 3)
 
         Returns:
             Dictionary with 'success', 'needs_more', 'question', 'reasoning'
         """
-        return self.ai_generator.generate_next_clarifying_question(story, similar_stories, qa_history)
+        return self.ai_generator.generate_next_clarifying_question(story, similar_stories, qa_history, max_questions)
 
     def generate_tests_for_story(self,
                                  story_id: str,

@@ -21,6 +21,15 @@ class Config:
     XRAY_CLIENT_ID = os.getenv('XRAY_CLIENT_ID', '')
     XRAY_CLIENT_SECRET = os.getenv('XRAY_CLIENT_SECRET', '')
 
+    # Jira projects allowed to appear in the Test Case Generator's project list
+    # (comma-separated project keys, e.g. "AGRDIG,AE,AM"). Add a key here to
+    # make that Jira project show up in the project-level section.
+    ALLOWED_JIRA_PROJECT_KEYS = [
+        k.strip().upper()
+        for k in os.getenv('ALLOWED_JIRA_PROJECT_KEYS', 'AGRDIG').split(',')
+        if k.strip()
+    ]
+
     # Azure DevOps Configuration
     AZURE_DEVOPS_ORG = os.getenv('AZURE_DEVOPS_ORG', '')
     AZURE_DEVOPS_PROJECT = os.getenv('AZURE_DEVOPS_PROJECT', '')
