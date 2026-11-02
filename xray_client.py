@@ -143,56 +143,31 @@ class XrayCloudClient:
         Returns:
             List of test case keys
         """
-        if not self.token:
-            self.authenticate()
-
-        # Use GraphQL to find tests linked to the story
-        # Using JQL: issue in testIssues("story_key")
-        query = """
-        query($jql: String!, $limit: Int!) {
-            getTests(jql: $jql, limit: $limit) {
-                total
-                results {
-                    issueId
-                    jira(fields: ["key", "summary"])
-                }
-            }
-        }
-        """
-
-        variables = {
-            "jql": f'issue in testIssues("{story_key}")',
-            "limit": 100
-        }
-
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json"
-        }
-
+        # NOTE: The Xray Cloud JQL function "requirementTests('<key>')" is
+        # documented but fails with "Get approximate count for JQL failed!"
+        # on this Jira/Xray instance (confirmed via direct GraphQL calls --
+        # plain JQL like "project = X" or "issuetype = 'Test'" works fine,
+        # but any jql using requirementTests()/testIssues() errors out).
+        # Instead, resolve linked Test issues directly via the Jira REST API
+        # issuelinks field on the story, which is reliable across instances.
         try:
-            response = requests.post(
-                self.graphql_url,
-                json={"query": query, "variables": variables},
-                headers=headers,
-                timeout=30
-            )
-            response.raise_for_status()
-            data = response.json()
+            from jira_service import JiraService
+            jira_service = JiraService()
 
-            # Check for GraphQL errors
-            if 'errors' in data:
-                error_msg = data['errors'][0].get('message', 'Unknown GraphQL error')
-                raise Exception(f"GraphQL error: {error_msg}")
+            issue = jira_service.get_issue(story_key, fields=['issuelinks'])
+            issue_links = issue.get('fields', {}).get('issuelinks', [])
 
-            # Extract test keys
             test_keys = []
-            results = data.get('data', {}).get('getTests', {}).get('results', [])
+            for link in issue_links:
+                linked_issue = link.get('inwardIssue') or link.get('outwardIssue')
+                if not linked_issue:
+                    continue
 
-            for result in results:
-                test_key = result.get('jira', {}).get('key')
-                if test_key:
-                    test_keys.append(test_key)
+                issue_type = linked_issue.get('fields', {}).get('issuetype', {}).get('name', '')
+                linked_key = linked_issue.get('key')
+
+                if issue_type == 'Test' and linked_key:
+                    test_keys.append(linked_key)
 
             print(f"Found {len(test_keys)} tests linked to story {story_key}")
             return test_keys

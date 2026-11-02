@@ -311,7 +311,7 @@ Acceptance Criteria:
                           new_story: Dict,
                           similar_stories: List[Dict],
                           similar_test_cases: List[Dict],
-                          num_test_cases: int = 5,
+                          num_test_cases: Optional[int] = None,
                           clarifications: Optional[Dict[str, str]] = None,
                           use_full_context: bool = False) -> Dict:
         """
@@ -321,7 +321,9 @@ Acceptance Criteria:
             new_story: Dictionary with story details (key, title, description, acceptance_criteria)
             similar_stories: List of similar stories from ChromaDB
             similar_test_cases: List of test cases from similar stories
-            num_test_cases: Number of test cases to generate (default: 5)
+            num_test_cases: Number of test cases to generate. If None (default), the AI
+                            decides how many are needed for full coverage based on the
+                            story's acceptance criteria/complexity, instead of a fixed count.
             clarifications: Optional dict mapping clarifying question -> user's answer,
                              used to resolve ambiguity (e.g. platform scope) before generation
             use_full_context: If True, include ALL similar stories/test cases/steps in the
@@ -337,8 +339,12 @@ Acceptance Criteria:
         user_prompt = self._build_user_prompt(new_story, similar_stories, similar_test_cases,
                                                num_test_cases, clarifications,
                                                use_full_context=use_full_context)
-        
+
         # Call Azure OpenAI
+        # Scale the output token budget with the number of test cases requested
+        # so larger requests aren't truncated (roughly ~500 tokens per test
+        # case, with a floor of 4000 for small/AI-decided requests).
+        max_tokens = max(4000, (num_test_cases or 8) * 500)
         try:
             response = self.client.chat.completions.create(
                 model=self.deployment,
@@ -347,7 +353,7 @@ Acceptance Criteria:
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=0.1,
-                max_completion_tokens=4000,
+                max_completion_tokens=max_tokens,
                 response_format={"type": "json_object"}
             )
             
@@ -377,9 +383,14 @@ Your task is to generate comprehensive, high-quality test cases based on user st
 
 Guidelines:
 1. Generate clear, executable test cases
-2. Cover positive scenarios, negative scenarios, and edge cases
+2. Decide how many test cases are actually needed to fully cover the story's
+   acceptance criteria and realistic scenarios (positive, negative, edge cases) -
+   do not pad the list with redundant or trivial cases, and do not under-cover
+   the acceptance criteria either
 3. Each test case should have:
-   - A descriptive name/title
+   - A short, clear, specific title (ideally 4-8 words) that states exactly what
+     is being verified, e.g. "Verify login with valid credentials" rather than a
+     vague title like "Test case 1" or "Login test"
    - Multiple detailed steps with:
      * Action: What to do
      * Data: Input data or parameters (can be empty)
@@ -388,6 +399,7 @@ Guidelines:
 5. Ensure test steps are specific, measurable, and testable
 6. Consider user experience, security, and performance aspects
 7. Follow industry best practices for test case design
+8. Every test case title must start with "Verify" or "Validate", and every step's "Expected Result" must also use "Verify" or "Validate" wording
 
 Output Format:
 Return a JSON object with a "test_cases" array. Each test case should have:
@@ -411,7 +423,7 @@ Return a JSON object with a "test_cases" array. Each test case should have:
                           new_story: Dict,
                           similar_stories: List[Dict],
                           similar_test_cases: List[Dict],
-                          num_test_cases: int,
+                          num_test_cases: Optional[int],
                           clarifications: Optional[Dict[str, str]] = None,
                           use_full_context: bool = False) -> str:
         """Build the user prompt with story details and examples.
@@ -422,7 +434,14 @@ Return a JSON object with a "test_cases" array. Each test case should have:
         are lifted so the AI sees everything.
         """
 
-        prompt = f"""Generate {num_test_cases} comprehensive test cases for the following new story:
+        count_instruction = (
+            f"Generate {num_test_cases} comprehensive test cases"
+            if num_test_cases else
+            "Generate as many comprehensive test cases as needed (and no more) to "
+            "fully cover the acceptance criteria and realistic scenarios"
+        )
+
+        prompt = f"""{count_instruction} for the following new story:
 
 NEW STORY:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -493,15 +512,20 @@ Acceptance Criteria:
         
         prompt += """
 
-Now, generate test cases for the NEW STORY above. 
+Now, generate test cases for the NEW STORY above.
 
 Requirements:
-- Generate exactly """ + str(num_test_cases) + """ test cases
+- """ + (f"Generate exactly {num_test_cases} test cases" if num_test_cases else
+          "Decide the right number of test cases yourself (do not over- or under-generate) "
+          "so every acceptance criterion and realistic scenario is covered") + """
 - Cover different scenarios (positive, negative, edge cases)
 - Each test case should have 3-7 detailed steps
+- Each test case title must be short, clear, and specific (ideally 4-8 words), and must start with "Verify" or "Validate" (e.g. "Verify login with valid credentials", "Validate error message for invalid email")
+- Each step's "Expected Result" must also be written using "Verify" or "Validate" (e.g. "Verify that the success message is displayed", "Validate that the record is saved correctly")
 - Use the similar stories as inspiration but adapt to the new story's specific requirements
 - Ensure all acceptance criteria are covered
 - Make steps clear, specific, and executable
+- Match the structure, level of detail, and phrasing style of the "Test Cases for this story" examples shown above for similar stories: same Step/Action/Data/Expected Result breakdown, similarly granular actions (e.g. one UI action or check per step), and similar wording conventions for Action and Data fields. Do not invent a different structure or granularity than what the examples show.
 
 Return the test cases in JSON format as specified in the system prompt.
 """

@@ -803,6 +803,26 @@ class ChromaTestCaseStorage:
             print(f"Error deleting epics for project {project_key}: {e}")
             return False
 
+    def delete_stories_by_epic(self, epic_key: str) -> bool:
+        """Delete all cached stories tagged with an epic_key, forcing a fresh
+        fetch from Jira next time that feature is opened."""
+        try:
+            self.stories.delete(where={"epic_key": epic_key})
+            return True
+        except Exception as e:
+            print(f"Error deleting stories for epic {epic_key}: {e}")
+            return False
+
+    def delete_test_cases_by_epic(self, epic_key: str) -> bool:
+        """Delete all cached test cases tagged with an epic_key, forcing a
+        fresh fetch from Xray next time that feature is opened."""
+        try:
+            self.test_cases.delete(where={"epic_key": epic_key})
+            return True
+        except Exception as e:
+            print(f"Error deleting test cases for epic {epic_key}: {e}")
+            return False
+
     # ========== FEATURE OPERATIONS ==========
     # A "feature" groups stories and test cases under a Project, so users can
     # organize related stories/test cases (e.g. "Checkout Flow") and view them

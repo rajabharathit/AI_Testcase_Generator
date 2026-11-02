@@ -6,14 +6,56 @@ NOTE: This screen currently uses static mock data only. Backend wiring
 (Jira + ChromaDB) will be connected in a later pass.
 """
 import time
+from contextlib import contextmanager
+from datetime import datetime
 import streamlit as st
 from config import Config
 from wizard_mock_data import (
-    MOCK_GENERATED_TESTS, MOCK_GENERATION_STEPS, MOCK_EXISTING_TESTS
+    MOCK_GENERATED_TESTS, MOCK_GENERATION_STEPS
 )
 
 
 STEPS = ["Select project", "Select feature", "Select story", "Generate & review"]
+
+
+@contextmanager
+def _page_loading_overlay(text):
+    """Show a full-page, centered loading overlay (spinner + message) while the
+    wrapped block runs, instead of Streamlit's default small inline spinner.
+    The overlay covers the whole viewport and is removed as soon as the block
+    finishes.
+    """
+    placeholder = st.empty()
+    placeholder.markdown(
+        f"""
+        <div style="position:fixed; inset:0; width:100vw; height:100vh;
+                    background:rgba(255,255,255,0.9); z-index:2147483647;
+                    display:flex; flex-direction:column; align-items:center;
+                    justify-content:center;">
+            <div class="wiz-page-spinner"></div>
+            <div style="margin-top:18px; font-size:16px; font-weight:600; color:#1f2937;">{text}</div>
+        </div>
+        <style>
+        .wiz-page-spinner {{
+            border: 4px solid #e2e8f0;
+            border-top: 4px solid #2f6fed;
+            border-radius: 50%;
+            width: 48px;
+            height: 48px;
+            animation: wiz-page-spin 0.8s linear infinite;
+        }}
+        @keyframes wiz-page-spin {{
+            0% {{ transform: rotate(0deg); }}
+            100% {{ transform: rotate(360deg); }}
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    try:
+        yield
+    finally:
+        placeholder.empty()
 
 
 def _get_projects():
@@ -94,12 +136,21 @@ def _epic_to_feature_dict(epic_meta, chroma=None, jira_service=None):
             chroma, epic_key, jira_service=jira_service, fallback_story_count=fallback_story_count
         )
 
+    in_db = False
+    if chroma is not None and epic_key:
+        try:
+            in_db = len(chroma.get_stories_by_epic(epic_key)) > 0
+        except Exception:
+            in_db = False
+
     return {
         "key": epic_key,
         "name": epic_meta.get("epic_name", ""),
         "stories": story_count,
         "coverage": coverage,
         "status": epic_meta.get("status", "To Do"),
+        "last_updated": epic_meta.get("last_updated", ""),
+        "in_db": in_db,
     }
 
 
@@ -125,8 +176,7 @@ def _get_features_for_project(project_key):
 
     features = []
     try:
-        from chroma_storage import ChromaTestCaseStorage
-        chroma = ChromaTestCaseStorage()
+        chroma = _get_chroma()
         jira_service = st.session_state.get('jira_service')
 
         stored_epics = chroma.get_epics_by_project(project_key)
@@ -165,12 +215,18 @@ def _get_features_for_project(project_key):
                     )
                     print(f"  Epic/Feature {epic_key} ({epic_name}): {story_count} stories under it, "
                           f"{int(coverage * 100)}% coverage")
+                    try:
+                        in_db = len(chroma.get_stories_by_epic(epic_key)) > 0
+                    except Exception:
+                        in_db = False
                     features.append({
                         "key": epic_key,
                         "name": epic_name,
                         "stories": story_count,
                         "coverage": coverage,
                         "status": status,
+                        "last_updated": datetime.now().isoformat(),
+                        "in_db": in_db,
                     })
     except Exception as e:
         print(f"Failed to load features for project {project_key}: {e}")
@@ -265,6 +321,72 @@ def _split_description_and_ac(full_text):
     return description, acceptance_criteria
 
 
+def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, feature_key, project_key):
+    """Pull any test cases already linked to this story in Xray and store them
+    in ChromaDB (tagged with epic_key/project_key), so the feature's test-case
+    pool is populated as soon as the feature/story is opened - not only after
+    a new AI generation is approved. Returns the number of test cases now
+    linked to this story (existing count if nothing new was fetched)."""
+    try:
+        existing_count = len(chroma.get_test_cases_by_story(story_key))
+    except Exception:
+        existing_count = 0
+
+    if existing_count > 0 or xray_client is None:
+        return existing_count
+
+    try:
+        test_keys = xray_client.get_tests_for_story(story_key)
+    except Exception as e:
+        print(f"[WIZ] Could not fetch Xray tests for story {story_key}: {e}")
+        return existing_count
+
+    stored_count = 0
+    for test_key in test_keys:
+        try:
+            details = xray_client.get_test_details_with_steps(test_key)
+            chroma.store_test_case_with_epic(
+                epic_key=feature_key,
+                source='xray',
+                test_case_key=details.get('key', test_key),
+                story_key=story_key,
+                title=details.get('title', test_key),
+                steps=details.get('steps', []),
+                project_key=project_key,
+                feature_id=feature_key,
+            )
+            stored_count += 1
+        except Exception as e:
+            print(f"[WIZ] Failed to fetch/store Xray test {test_key} for story {story_key}: {e}")
+
+    return stored_count
+
+
+def _get_chroma():
+    """Returns a cached ChromaTestCaseStorage instance for this session instead
+    of reconnecting/reloading it on every call, which was a major source of
+    slowdown (every story click re-ran this setup)."""
+    if 'wiz_chroma' not in st.session_state:
+        from chroma_storage import ChromaTestCaseStorage
+        st.session_state.wiz_chroma = ChromaTestCaseStorage()
+    return st.session_state.wiz_chroma
+
+
+def _get_xray_client():
+    """Returns a cached, already-authenticated XrayCloudClient for this session
+    instead of re-authenticating (a network round trip) on every call."""
+    if 'wiz_xray_client' not in st.session_state:
+        try:
+            from xray_client import XrayCloudClient
+            client = XrayCloudClient()
+            client.authenticate()
+            st.session_state.wiz_xray_client = client
+        except Exception as e:
+            print(f"[WIZ] Xray not available: {e}")
+            st.session_state.wiz_xray_client = None
+    return st.session_state.wiz_xray_client
+
+
 def _get_stories_for_feature(project_key, feature_key):
     """Returns the list of user stories to show for the selected feature (epic).
 
@@ -273,18 +395,55 @@ def _get_stories_for_feature(project_key, feature_key):
     live from Jira under that epic, stores them in ChromaDB tagged with the
     epic_key, then returns them. Cached per-feature in session state to
     avoid redundant Jira/ChromaDB calls within the same session.
+
+    For each story, any test cases already linked to it in Xray are also
+    fetched and stored in ChromaDB (if not already stored), so opening a
+    feature populates both its stories and their existing test cases.
     """
     if 'wiz_stories_by_feature' not in st.session_state:
         st.session_state.wiz_stories_by_feature = {}
 
+    if 'wiz_stories_synced' not in st.session_state:
+        st.session_state.wiz_stories_synced = set()
+
     cache = st.session_state.wiz_stories_by_feature
     if feature_key in cache:
-        return cache[feature_key]
+        cached_stories = cache[feature_key]
+        # Re-sync each story's linked test-case count from ChromaDB/Xray only
+        # the first time this feature's stories are viewed in this session
+        # (not on every rerun/story click - that was re-authenticating Xray
+        # and re-querying ChromaDB for every story on every click, which was
+        # the main cause of the slow "select story" experience). This still
+        # keeps the "story preview" panel accurate for the common case (test
+        # cases fetched/stored before this feature was opened), while
+        # "Get latest stories" (which clears this cache) remains available
+        # for a full refresh.
+        if feature_key not in st.session_state.wiz_stories_synced:
+            try:
+                chroma = _get_chroma()
+                xray_client = _get_xray_client()
+                for s in cached_stories:
+                    story_key = s.get("id", "")
+                    if not story_key:
+                        continue
+                    if s.get("tests", 0) == 0:
+                        s["tests"] = _fetch_and_store_existing_tests_for_story(
+                            chroma, xray_client, story_key, feature_key, project_key
+                        )
+                    else:
+                        try:
+                            s["tests"] = len(chroma.get_test_cases_by_story(story_key))
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+            st.session_state.wiz_stories_synced.add(feature_key)
+        return cached_stories
 
     stories = []
     try:
-        from chroma_storage import ChromaTestCaseStorage
-        chroma = ChromaTestCaseStorage()
+        chroma = _get_chroma()
+        xray_client = _get_xray_client()
 
         stored_stories = chroma.get_stories_by_epic(feature_key)
         # Treat cache as stale if any story is missing a real status (older
@@ -292,6 +451,10 @@ def _get_stories_for_feature(project_key, feature_key):
         # fall through to a live re-fetch instead of showing an incorrect default.
         cache_is_complete = stored_stories and all(s.get('status') for s in stored_stories)
         if cache_is_complete:
+            for s in stored_stories:
+                story_key = s.get('story_key', '')
+                if story_key:
+                    _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, feature_key, project_key)
             stories = [_story_meta_to_ui_dict(s, chroma=chroma) for s in stored_stories]
         else:
             jira_service = st.session_state.get('jira_service')
@@ -326,10 +489,9 @@ def _get_stories_for_feature(project_key, feature_key):
                         labels=labels,
                     )
                     ac_list = [l.strip("-\u2022 ").strip() for l in acceptance_criteria.split("\n") if l.strip()]
-                    try:
-                        linked_tests = len(chroma.get_test_cases_by_story(story_key))
-                    except Exception:
-                        linked_tests = 0
+                    linked_tests = _fetch_and_store_existing_tests_for_story(
+                        chroma, xray_client, story_key, feature_key, project_key
+                    )
                     stories.append({
                         "id": story_key,
                         "title": summary,
@@ -423,7 +585,18 @@ def _inject_css():
     }
     .wiz-divider { border-top:1px solid #e2e8f0; margin:14px 0; }
     .wiz-selected-bar { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; }
-    .wiz-bottom-bar { display:flex; justify-content:space-between; align-items:center; margin-top:18px; padding-top:14px; border-top:1px solid #e2e8f0; }
+    .wiz-bottom-bar {
+        display:flex; justify-content:space-between; align-items:center;
+        background:#ffffff; padding:14px 3rem;
+    }
+    div[data-testid="stBottomBlockContainer"] {
+        padding-top:0.5rem !important;
+        padding-bottom:0.5rem !important;
+        min-height:unset !important;
+    }
+    div[data-testid="stBottom"] > div {
+        min-height:unset !important;
+    }
     .wiz-dialog-card { background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 14px; margin:10px 0; }
     .wiz-dialog-breadcrumb { color:#64748b; font-size:12px; }
     .wiz-dialog-note { color:#dc2626; font-size:12px; margin-top:8px; }
@@ -472,8 +645,7 @@ def _render_sidebar():
     current_view = st.session_state.get('wiz_view', 'wizard')
     with st.sidebar:
         st.markdown(
-            '<div class="wiz-side-logo">AI Test Case Generator</div>'
-            '<div class="wiz-side-team">Atlas team &middot; Engineering workspace</div>',
+            '<div class="wiz-side-logo">AI Test Case Generator</div>',
             unsafe_allow_html=True
         )
         st.markdown('<div class="wiz-side-heading">Workspace</div>', unsafe_allow_html=True)
@@ -485,23 +657,10 @@ def _render_sidebar():
                      type="primary" if current_view == 'wizard' else "secondary"):
             st.session_state.wiz_view = 'wizard'
             st.rerun()
-        if st.button("Test case library", key="nav_test_case_library", use_container_width=True,
-                     type="primary" if current_view == 'library' else "secondary"):
-            if not st.session_state.get('wiz_story'):
-                st.session_state.wiz_view = 'wizard'
-                st.session_state.wiz_step = 0
-            else:
-                st.session_state.wiz_view = 'library'
-            st.rerun()
         if st.button("Generation history", key="nav_generation_history", use_container_width=True,
                      type="primary" if current_view == 'history' else "secondary"):
             st.session_state.wiz_view = 'history'
             st.rerun()
-        st.markdown(
-            '<div class="wiz-side-footer">All systems operational<br>Jira and database connected</div>',
-            unsafe_allow_html=True
-        )
-
         from config import Config
         user_email = Config.JIRA_EMAIL or "Not configured"
         initials = "".join(part[0] for part in user_email.split("@")[0].replace(".", " ").split()[:2]).upper() or "?"
@@ -569,6 +728,8 @@ def display_test_case_generator_wizard():
         st.session_state.wiz_substep = 'generating'
     if 'wiz_view' not in st.session_state:
         st.session_state.wiz_view = 'wizard'
+    if 'wiz_generation_history' not in st.session_state:
+        st.session_state.wiz_generation_history = []
 
     if st.session_state.wiz_view == 'library':
         _render_test_case_library()
@@ -609,11 +770,21 @@ def _render_overview():
     st.markdown('<div class="wiz-title">Overview</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-subtitle">A snapshot of your projects, coverage, and recent activity.</div>', unsafe_allow_html=True)
 
+    try:
+        from chroma_storage import ChromaTestCaseStorage
+        chroma = ChromaTestCaseStorage()
+        stories_tracked = chroma.stories.count()
+        test_cases_in_library = chroma.test_cases.count()
+    except Exception as e:
+        print(f"[WIZ] Failed to load overview statistics from ChromaDB: {e}")
+        stories_tracked = 0
+        test_cases_in_library = 0
+
     cols = st.columns(3)
     stats = [
         ("Projects", str(len(_get_projects()))),
-        ("Test cases in library", str(sum(len(v) for v in MOCK_EXISTING_TESTS.values()))),
-        ("Stories tracked", str(sum(p.get('stories') or 0 for p in _get_projects()))),
+        ("Test cases in library", str(test_cases_in_library)),
+        ("Stories tracked", str(stories_tracked)),
     ]
     for col, (label, value) in zip(cols, stats):
         with col:
@@ -632,24 +803,28 @@ def _render_generation_history():
     st.markdown('<div class="wiz-title">Generation history</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-subtitle">Recent test case generation runs across your projects.</div>', unsafe_allow_html=True)
 
-    rows = [
-        ("AC-141", "Pay with a saved card", "Jamie Davis", "Oct 27, 2026", "Approved - Version 2"),
-        ("AC-144", "View tax and order total", "Jamie Davis", "Oct 24, 2026", "Approved - Version 1"),
-        ("AC-145", "Receive order confirmation", "Priya Shah", "Oct 20, 2026", "In review"),
-    ]
-    for story_id, title, author, date, status in rows:
-        with st.container(border=True):
-            c1, c2, c3 = st.columns([3, 1.5, 1.5])
-            with c1:
-                st.markdown(
-                    f'<div class="wiz-card-title">{story_id} &middot; {title}</div>'
-                    f'<div class="wiz-meta">Generated by {author}</div>',
-                    unsafe_allow_html=True
-                )
-            with c2:
-                st.markdown(f'<div class="wiz-meta">{date}</div>', unsafe_allow_html=True)
-            with c3:
-                st.markdown(f'<span class="wiz-badge badge-grey">{status}</span>', unsafe_allow_html=True)
+    history = list(reversed(st.session_state.get('wiz_generation_history', [])))
+
+    if not history:
+        st.caption("No test cases have been generated and saved yet. "
+                   "Once you approve and save test cases for a story, they'll show up here.")
+    else:
+        for entry in history:
+            with st.container(border=True):
+                c1, c2, c3 = st.columns([3, 1.5, 1.5])
+                with c1:
+                    st.markdown(
+                        f'<div class="wiz-card-title">{entry["story_id"]} &middot; {entry["title"]}</div>'
+                        f'<div class="wiz-meta">Generated by {entry["author"]}</div>',
+                        unsafe_allow_html=True
+                    )
+                with c2:
+                    st.markdown(f'<div class="wiz-meta">{entry["date"]}</div>', unsafe_allow_html=True)
+                with c3:
+                    st.markdown(
+                        f'<span class="wiz-badge badge-grey">Approved - Version {entry["version"]}</span>',
+                        unsafe_allow_html=True
+                    )
 
     st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
     if st.button("Back to test case generator", key="history_back_to_wizard"):
@@ -668,26 +843,31 @@ def _render_select_project():
         query = st.text_input("Search projects", placeholder="Search projects by name or key...",
                                label_visibility="collapsed", key="wiz_project_search")
     with refresh_col:
-        if st.button("Re-fetch from Jira", use_container_width=True, key="wiz_refresh_projects"):
+        if st.button("Get latest updates", use_container_width=True, key="wiz_refresh_projects"):
             st.session_state.wiz_live_projects = None
             st.rerun()
 
-    all_projects = _get_projects()
+    if st.session_state.get('wiz_live_projects') is None:
+        with _page_loading_overlay("Loading projects from Jira..."):
+            all_projects = _get_projects()
+    else:
+        all_projects = _get_projects()
 
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, right = st.columns([3, 1])
-    with left:
-        if st.session_state.wiz_project:
-            proj = next(p for p in all_projects if p['key'] == st.session_state.wiz_project)
-            st.markdown(f"**{proj['name']} selected**")
-        else:
-            st.caption("Select a project to continue")
-    with right:
-        if st.button("Continue to features", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_project, key="wiz_continue_to_features"):
-            st.session_state.wiz_step = 1
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
+    with st.bottom:
+        st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+        left, right = st.columns([3, 1])
+        with left:
+            if st.session_state.wiz_project:
+                proj = next(p for p in all_projects if p['key'] == st.session_state.wiz_project)
+                st.markdown(f"**{proj['name']} selected**")
+            else:
+                st.caption("Select a project to continue")
+        with right:
+            if st.button("Continue to features", type="primary", use_container_width=True,
+                          disabled=not st.session_state.wiz_project, key="wiz_continue_to_features"):
+                st.session_state.wiz_step = 1
+                st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
     st.markdown(f"**Select a project** &nbsp; `{len(all_projects)}`")
 
@@ -714,12 +894,25 @@ def _render_select_project():
 
 def _render_select_feature():
     proj = next(p for p in _get_projects() if p['key'] == st.session_state.wiz_project)
-    features = _get_features_for_project(proj['key'])
+    if 'wiz_features_by_project' not in st.session_state or proj['key'] not in st.session_state.wiz_features_by_project:
+        with _page_loading_overlay(f"Loading features for {proj['name']}..."):
+            features = _get_features_for_project(proj['key'])
+    else:
+        features = _get_features_for_project(proj['key'])
 
     st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-title">Choose a feature</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-subtitle">Focus your test coverage on a feature within your selected project.</div>', unsafe_allow_html=True)
     _render_stepper(1)
+
+    last_updated_values = [f.get("last_updated") for f in features if f.get("last_updated")]
+    last_updated_display = "Not fetched yet"
+    if last_updated_values:
+        try:
+            last_fetched = max(datetime.fromisoformat(v) for v in last_updated_values)
+            last_updated_display = last_fetched.strftime("%b %d, %Y %I:%M %p")
+        except Exception:
+            last_updated_display = "Unknown"
 
     st.markdown('<div class="wiz-selected-bar">', unsafe_allow_html=True)
     sel_col, change_col = st.columns([4, 1])
@@ -727,7 +920,8 @@ def _render_select_feature():
         st.markdown(
             f'<div class="wiz-meta">SELECTED PROJECT</div>'
             f'<div class="wiz-card-title">{proj["name"]}</div>'
-            f'<div class="wiz-meta">{len(features)} features &middot; {sum(f.get("stories", 0) for f in features)} stories</div>',
+            f'<div class="wiz-meta">{len(features)} features &middot; {sum(f.get("stories", 0) for f in features)} stories</div>'
+            f'<div class="wiz-meta" title="Updated whenever a feature&#39;s stories/test cases are fetched from Jira, either automatically on first open or via that feature&#39;s Fetch from Jira button">Last fetched from Jira: {last_updated_display}</div>',
             unsafe_allow_html=True
         )
     with change_col:
@@ -737,31 +931,37 @@ def _render_select_feature():
             st.rerun()
     st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, back_col, right = st.columns([3, 1, 1])
-    with left:
-        if st.session_state.wiz_feature:
-            feat = next(f for f in features if f['key'] == st.session_state.wiz_feature)
-            st.markdown(f"**{feat['name']} &middot; {feat['stories']} stories**")
-        else:
-            st.caption("Select a feature to continue")
-    with back_col:
-        if st.button("Back to projects", use_container_width=True, key="wiz_back_to_projects"):
-            st.session_state.wiz_step = 0
-            st.rerun()
-    with right:
-        if st.button("Continue to stories", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_feature, key="wiz_continue_to_stories"):
-            st.session_state.wiz_step = 2
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
+    with st.bottom:
+        st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+        left, back_col, right = st.columns([3, 1, 1])
+        with left:
+            if st.session_state.wiz_feature:
+                feat = next(f for f in features if f['key'] == st.session_state.wiz_feature)
+                st.markdown(f"**{feat['name']} &middot; {feat['stories']} stories**")
+            else:
+                st.caption("Select a feature to continue")
+        with back_col:
+            if st.button("Back to projects", use_container_width=True, key="wiz_back_to_projects"):
+                st.session_state.wiz_step = 0
+                st.rerun()
+        with right:
+            if st.button("Continue to stories", type="primary", use_container_width=True,
+                          disabled=not st.session_state.wiz_feature, key="wiz_continue_to_stories"):
+                st.session_state.wiz_step = 2
+                # Clear any leftover dialog/story selection from a previous visit to
+                # this step (e.g. for a different feature) so a stale dialog from
+                # before doesn't pop back up immediately on this fresh visit.
+                st.session_state.wiz_dialog = None
+                st.session_state.wiz_story = None
+                st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
     st.markdown('<div class="wiz-section-heading">FEATURE LIST</div>', unsafe_allow_html=True)
     feat_title_col, feat_refresh_col = st.columns([3, 2])
     with feat_title_col:
         st.markdown(f"**Features in {proj['name']}** &nbsp; `{len(features)}`")
     with feat_refresh_col:
-        if st.button("Re-fetch from Jira", use_container_width=True, key="wiz_refresh_features"):
+        if st.button("Get latest updates", use_container_width=True, key="wiz_refresh_features"):
             try:
                 from chroma_storage import ChromaTestCaseStorage
                 ChromaTestCaseStorage().delete_epics_by_project(proj['key'])
@@ -775,19 +975,59 @@ def _render_select_feature():
 
     for feat in filtered:
         with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([4, 1.5, 2, 1.5])
+            c1, c2, c3, c4, c5 = st.columns([4, 1.5, 1.3, 1.4, 1.1])
             with c1:
+                db_badge = (
+                    '<span style="color:#16a34a;font-weight:600;" '
+                    'title="This feature\'s stories/test cases are already cached in the local database">&#10003; Already loaded</span>'
+                    if feat.get("in_db") else ""
+                )
                 st.markdown(
-                    f'<div class="wiz-card-title">{feat["name"]} <span class="wiz-meta">{feat["key"]}</span></div>',
+                    f'<div class="wiz-card-title">{feat["name"]} <span class="wiz-meta">{feat["key"]}</span> {db_badge}</div>',
                     unsafe_allow_html=True
                 )
             with c2:
                 st.markdown(f'<div class="wiz-meta">{feat["stories"]} stories</div>', unsafe_allow_html=True)
             with c3:
-                st.progress(feat['coverage'])
-                st.caption(f"{int(feat['coverage']*100)}% coverage")
-            with c4:
                 st.markdown(_status_badge(feat['status']), unsafe_allow_html=True)
+            with c4:
+                feat_last_updated = feat.get("last_updated", "")
+                feat_last_updated_display = "never"
+                if feat_last_updated:
+                    try:
+                        feat_last_updated_display = datetime.fromisoformat(feat_last_updated).strftime("%b %d, %Y %I:%M %p")
+                    except Exception:
+                        feat_last_updated_display = feat_last_updated
+                if st.button("Get latest stories", key=f"wiz_feat_refresh_{feat['key']}", use_container_width=True,
+                             help=f"Last fetched from Jira: {feat_last_updated_display}. Click to re-fetch this feature's stories and test cases fresh from Jira/Xray."):
+                    with _page_loading_overlay(f"Fetching {feat['name']} from Jira..."):
+                        try:
+                            from chroma_storage import ChromaTestCaseStorage
+                            chroma = ChromaTestCaseStorage()
+                            chroma.delete_stories_by_epic(feat['key'])
+                            chroma.delete_test_cases_by_epic(feat['key'])
+
+                            if 'wiz_stories_by_feature' in st.session_state:
+                                st.session_state.wiz_stories_by_feature.pop(feat['key'], None)
+
+                            # Fetch immediately (not lazily on next open) so the
+                            # feature's stories/test cases and last-fetched date
+                            # are up to date as soon as this button is clicked.
+                            fresh_stories = _get_stories_for_feature(proj['key'], feat['key'])
+
+                            chroma.store_epic(
+                                epic_key=feat['key'],
+                                epic_name=feat['name'],
+                                status=feat['status'],
+                                project_key=proj['key'],
+                                story_count=len(fresh_stories),
+                            )
+                        except Exception as e:
+                            print(f"[WIZ] Failed to re-fetch feature {feat['key']} from Jira: {e}")
+                    if 'wiz_features_by_project' in st.session_state:
+                        st.session_state.wiz_features_by_project.pop(proj['key'], None)
+                    st.rerun()
+            with c5:
                 if st.button("Select", key=f"wiz_feat_{feat['key']}", use_container_width=True,
                              type="primary" if st.session_state.wiz_feature == feat['key'] else "secondary"):
                     st.session_state.wiz_feature = feat['key']
@@ -798,40 +1038,39 @@ def _render_select_feature():
 def _render_select_story():
     proj = next(p for p in _get_projects() if p['key'] == st.session_state.wiz_project)
     feat = next(f for f in _get_features_for_project(proj['key']) if f['key'] == st.session_state.wiz_feature)
-    stories = _get_stories_for_feature(proj['key'], feat['key'])
+    with _page_loading_overlay(f"Loading stories for {feat['name']}..."):
+        stories = _get_stories_for_feature(proj['key'], feat['key'])
 
     st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-title">Select a user story</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-subtitle">Choose a story to check its requirements and existing test cases in the database.</div>', unsafe_allow_html=True)
     _render_stepper(2)
 
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    left, count_col, back_col, right = st.columns([2.2, 1.3, 1, 1])
-    with left:
-        if st.session_state.wiz_story:
-            st.markdown(f"**{st.session_state.wiz_story} selected**")
-        else:
-            st.caption("Select a story to continue")
-    with count_col:
-        st.selectbox("Number of test cases to generate", [3, 5, 8, 10, 15],
-                     index=[3, 5, 8, 10, 15].index(st.session_state.get('wiz_test_case_count', 5)),
-                     key="wiz_test_case_count")
-    with back_col:
-        if st.button("Back to features", use_container_width=True, key="wiz_back_to_features"):
-            st.session_state.wiz_step = 1
-            st.rerun()
-    with right:
-        if st.button("Check & generate", type="primary", use_container_width=True,
-                      disabled=not st.session_state.wiz_story, key="wiz_check_and_generate"):
-            sel_story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
-            if not sel_story['in_db']:
-                st.session_state.wiz_dialog = 'fetch_from_jira'
-            elif sel_story['tests'] == 0:
-                st.session_state.wiz_dialog = 'story_available'
+    with st.bottom:
+        st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+        left, back_col, right = st.columns([3.5, 1, 1])
+        with left:
+            if st.session_state.wiz_story:
+                st.markdown(f"**{st.session_state.wiz_story} selected**")
             else:
-                st.session_state.wiz_dialog = 'tests_exist'
-            st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
+                st.caption("Select a story to continue")
+        with back_col:
+            if st.button("Back to features", use_container_width=True, key="wiz_back_to_features"):
+                st.session_state.wiz_step = 1
+                st.session_state.wiz_dialog = None
+                st.rerun()
+        with right:
+            if st.button("Check & generate", type="primary", use_container_width=True,
+                          disabled=not st.session_state.wiz_story, key="wiz_check_and_generate"):
+                sel_story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
+                if not sel_story['in_db']:
+                    st.session_state.wiz_dialog = 'fetch_from_jira'
+                elif sel_story['tests'] == 0:
+                    st.session_state.wiz_dialog = 'story_available'
+                else:
+                    st.session_state.wiz_dialog = 'tests_exist'
+                st.rerun()
+        st.markdown('</div>', unsafe_allow_html=True)
 
     proj_col, feat_col = st.columns(2)
     with proj_col:
@@ -849,7 +1088,7 @@ def _render_select_story():
         with story_title_col:
             st.markdown(f"**User stories** &nbsp; `{len(stories)}`")
         with story_refresh_col:
-            if st.button("Re-fetch from Jira", use_container_width=True, key="wiz_refresh_stories"):
+            if st.button("Get latest stories", use_container_width=True, key="wiz_refresh_stories"):
                 try:
                     from chroma_storage import ChromaTestCaseStorage
                     chroma = ChromaTestCaseStorage()
@@ -935,12 +1174,12 @@ def _current_story():
     return proj, feat, story
 
 
-@st.dialog("Fetch requirements from Jira")
+@st.dialog("Get latest updates from Jira")
 def _dialog_fetch_from_jira():
     proj, feat, story = _current_story()
-    st.markdown("#### Fetch requirements from Jira")
+    st.markdown("#### Get latest updates from Jira")
     st.caption(
-        "Story details not found in the database. Fetch details from Jira and generate "
+        "Story details not found in the database. Get the latest updates from Jira and generate "
         "test cases using this story and related stories in the same feature?"
     )
     st.markdown(
@@ -956,11 +1195,12 @@ def _dialog_fetch_from_jira():
             st.session_state.wiz_dialog = None
             st.rerun()
     with c2:
-        if st.button("Fetch from Jira & Generate", type="primary", use_container_width=True, key="dlg_fetch_go"):
+        if st.button("Get latest updates & Generate", type="primary", use_container_width=True, key="dlg_fetch_go"):
             st.session_state.wiz_dialog = None
             st.session_state.wiz_step = 3
             st.session_state.wiz_substep = 'generating'
             st.session_state.wiz_gen_started = False
+            st.session_state.wiz_gen_transition = True
             st.rerun()
 
 
@@ -987,6 +1227,7 @@ def _dialog_story_available():
             st.session_state.wiz_step = 3
             st.session_state.wiz_substep = 'generating'
             st.session_state.wiz_gen_started = False
+            st.session_state.wiz_gen_transition = True
             st.rerun()
 
 
@@ -1020,6 +1261,7 @@ def _dialog_tests_exist():
             st.session_state.wiz_step = 3
             st.session_state.wiz_substep = 'generating'
             st.session_state.wiz_gen_started = False
+            st.session_state.wiz_gen_transition = True
             st.rerun()
 
 
@@ -1037,7 +1279,7 @@ def _selector_pill_row():
         st.markdown(f"**{story['id']} - {story['title']}**")
 
 
-def _run_ai_generation(story, feat, project_key, num_test_cases=5):
+def _run_ai_generation(story, feat, project_key, num_test_cases=None):
     """Generate real test cases via Azure OpenAI (AITestGenerator), using all
     stories/test cases already stored under this feature (epic) as context -
     same approach used in the main app's "Based on Feature Table" method.
@@ -1110,6 +1352,14 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=5):
 def _render_generation_progress():
     proj, feat, story = _current_story()
 
+    # Show a brief full-page loading overlay right after the user clicks
+    # "Generate"/"Override & Regenerate" in a dialog, so the transition from
+    # that click to this progress page doesn't feel abrupt/blank.
+    if st.session_state.get('wiz_gen_transition'):
+        st.session_state.wiz_gen_transition = False
+        with _page_loading_overlay("Starting test case generation..."):
+            time.sleep(1.2)
+
     top_left, top_right = st.columns([5, 1])
     with top_left:
         st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
@@ -1166,9 +1416,8 @@ def _render_generation_progress():
                 render_state(n - 1, 95, n * 2)
 
                 try:
-                    num_test_cases = st.session_state.get('wiz_test_case_count', 5)
-                    print(f"[WIZ-GEN] 'Check & generate' flow reached generation step, requesting {num_test_cases} test case(s)...")
-                    tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=num_test_cases)
+                    print(f"[WIZ-GEN] 'Check & generate' flow reached generation step, letting AI decide test case count based on the story...")
+                    tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=None)
                     st.session_state.wiz_tests = tests
                     st.session_state.wiz_tests_story = story['id']
                     st.session_state.wiz_gen_error = None
@@ -1288,6 +1537,31 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
         raise
 
 
+def _record_generation_history(story, approved_tests):
+    """Append a record of this save to the in-session generation history list,
+    shown on the "Generation history" screen. Version number increments per
+    story each time it is saved again in this session."""
+    from datetime import datetime
+    from config import Config
+
+    history = st.session_state.get('wiz_generation_history', [])
+    prior_versions = [h['version'] for h in history if h['story_id'] == story['id']]
+    version = max(prior_versions, default=0) + 1
+
+    author_email = Config.JIRA_EMAIL or "Unknown user"
+    author = author_email.split("@")[0].replace(".", " ").title() if "@" in author_email else author_email
+
+    history.append({
+        "story_id": story['id'],
+        "title": story.get('title', ''),
+        "author": author,
+        "date": datetime.now().strftime("%b %d, %Y"),
+        "version": version,
+        "test_case_count": len(approved_tests),
+    })
+    st.session_state.wiz_generation_history = history
+
+
 def _render_review_test_cases():
     proj, feat, story = _current_story()
 
@@ -1324,79 +1598,129 @@ def _render_review_test_cases():
     )
 
     st.markdown('<div class="wiz-section-heading">REVIEW & APPROVE</div>', unsafe_allow_html=True)
+    import pandas as pd
     for i, tc in enumerate(st.session_state.wiz_tests):
         with st.container(border=True):
-            head_col, badge_col, approve_col = st.columns([4, 1.6, 1.2])
+            head_col, approve_col = st.columns([5, 1.2])
             with head_col:
                 st.markdown(f'<div class="wiz-card-title">{tc["id"]} &middot; {tc["title"]}</div>', unsafe_allow_html=True)
-            with badge_col:
-                st.markdown(
-                    f'<div style="text-align:right;">'
-                    f'<span class="priority-chip priority-{tc["priority"]}">{tc["priority"]}</span>&nbsp;'
-                    f'<span class="type-chip">{tc["type"]}</span></div>',
-                    unsafe_allow_html=True
-                )
             with approve_col:
                 tc["approved"] = st.checkbox("Approve", value=tc.get("approved", True), key=f"tc_approve_{i}")
 
             with st.expander("Edit details", expanded=False):
                 tc["preconditions"] = st.text_area("Preconditions", tc["preconditions"], key=f"tc_pre_{i}")
-                tc["steps"] = st.text_area("Steps", tc["steps"], key=f"tc_steps_{i}")
-                tc["test_data"] = st.text_input("Test data", tc["test_data"], key=f"tc_data_{i}")
-                tc["expected"] = st.text_area("Expected result", tc["expected"], key=f"tc_exp_{i}")
-                pc1, pc2 = st.columns(2)
-                with pc1:
-                    tc["priority"] = st.selectbox("Priority", ["High", "Medium", "Low"],
-                                                   index=["High", "Medium", "Low"].index(tc["priority"]),
-                                                   key=f"tc_prio_{i}")
-                with pc2:
-                    tc["type"] = st.selectbox("Test type", ["Functional", "Negative", "Boundary", "Regression"],
-                                               index=["Functional", "Negative", "Boundary", "Regression"].index(tc["type"])
-                                               if tc["type"] in ["Functional", "Negative", "Boundary", "Regression"] else 0,
-                                               key=f"tc_type_{i}")
+
+                st.markdown("**Steps**")
+                steps_df = pd.DataFrame(_tc_steps_list(tc))
+                for col in ["Step", "Action", "Data", "Expected Result"]:
+                    if col not in steps_df.columns:
+                        steps_df[col] = ""
+                steps_df = steps_df[["Step", "Action", "Data", "Expected Result"]]
+                edited_df = st.data_editor(
+                    steps_df,
+                    key=f"tc_steps_table_{i}",
+                    num_rows="dynamic",
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                edited_steps = []
+                for step_idx, row in enumerate(edited_df.to_dict("records"), 1):
+                    edited_steps.append({
+                        "Step": row.get("Step") or step_idx,
+                        "Action": row.get("Action", "") or "",
+                        "Data": row.get("Data", "") or "",
+                        "Expected Result": row.get("Expected Result", "") or "",
+                    })
+                tc["steps_raw"] = edited_steps
+                tc["steps"] = "\n".join(f"{s['Step']}. {s['Action']}" for s in edited_steps)
+                tc["test_data"] = "; ".join(s["Data"] for s in edited_steps if s["Data"])
+                tc["expected"] = "\n".join(s["Expected Result"] for s in edited_steps if s["Expected Result"])
 
     approved_tests = [t for t in st.session_state.wiz_tests if t.get("approved", True)]
 
     st.markdown('<div class="wiz-section-heading">ACTIONS</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="wiz-meta">{len(approved_tests)} of {len(st.session_state.wiz_tests)} test cases approved</div>', unsafe_allow_html=True)
-    st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-    back_col, regen_col, export_col, save_col = st.columns([1, 1, 1, 1])
-    with back_col:
-        if st.button("Back to story", use_container_width=True, key="wiz_review_back"):
-            st.session_state.wiz_step = 2
-            st.rerun()
-    with regen_col:
-        if st.button("Regenerate", use_container_width=True, key="wiz_review_regen"):
-            st.session_state.wiz_substep = 'generating'
-            st.session_state.wiz_gen_started = False
-            st.rerun()
-    with export_col:
-        try:
-            excel_bytes = _build_excel_bytes(approved_tests, story['id'])
-            from datetime import datetime
-            st.download_button(
-                "Export to Excel",
-                data=excel_bytes,
-                file_name=f"test_cases_{story['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                key="wiz_review_export",
-                disabled=len(approved_tests) == 0,
-            )
-        except Exception as e:
-            st.button("Export to Excel", use_container_width=True, disabled=True, key="wiz_review_export_disabled",
-                       help=f"Export failed: {e}")
-    with save_col:
-        if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_review_save",
-                      disabled=len(approved_tests) == 0):
-            _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
-            st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
-    st.markdown('</div>', unsafe_allow_html=True)
+    with st.bottom:
+        st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
+        back_col, regen_col, export_col, save_col = st.columns([1, 1, 1, 1])
+        with back_col:
+            if st.button("Back to story", use_container_width=True, key="wiz_review_back"):
+                st.session_state.wiz_step = 2
+                st.rerun()
+        with regen_col:
+            if st.button("Regenerate", use_container_width=True, key="wiz_review_regen"):
+                st.session_state.wiz_substep = 'generating'
+                st.session_state.wiz_gen_started = False
+                st.session_state.wiz_gen_transition = True
+                st.rerun()
+        with export_col:
+            try:
+                excel_bytes = _build_excel_bytes(approved_tests, story['id'])
+                from datetime import datetime
+                st.download_button(
+                    "Export to Excel",
+                    data=excel_bytes,
+                    file_name=f"test_cases_{story['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="wiz_review_export",
+                    disabled=len(approved_tests) == 0,
+                )
+            except Exception as e:
+                st.button("Export to Excel", use_container_width=True, disabled=True, key="wiz_review_export_disabled",
+                           help=f"Export failed: {e}")
+        with save_col:
+            if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_review_save",
+                          disabled=len(approved_tests) == 0):
+                _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
+                _record_generation_history(story, approved_tests)
+                st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+
+def _get_existing_tests_for_library(story_id):
+    """Fetch the real, already-stored test cases for a story from ChromaDB,
+    shaped for the library table (id, title, preconditions, steps, test_data,
+    expected)."""
+    from chroma_storage import ChromaTestCaseStorage
+
+    chroma = ChromaTestCaseStorage()
+    try:
+        raw_tests = chroma.get_test_cases_by_story(story_id)
+    except Exception as e:
+        print(f"[WIZ] Failed to load existing test cases for {story_id}: {e}")
+        raw_tests = []
+
+    tests = []
+    for tc in raw_tests:
+        steps = tc.get('steps') or []
+        steps_lines = [f"{s.get('Step', i + 1)}. {s.get('Action', '')}" for i, s in enumerate(steps)]
+        data_lines = [s.get('Data', '') for s in steps if s.get('Data')]
+        expected_lines = [s.get('Expected Result', '') for s in steps if s.get('Expected Result')]
+        tests.append({
+            "id": tc.get('test_case_key') or tc.get('test_key') or tc.get('id', ''),
+            "title": tc.get('title') or tc.get('summary', ''),
+            "preconditions": "",
+            "steps": "\n".join(steps_lines),
+            "steps_raw": steps,
+            "test_data": "; ".join(data_lines),
+            "expected": "\n".join(expected_lines),
+        })
+    return tests
 
 
 def _render_test_case_library():
     proj, feat, story = _current_story()
-    tests = MOCK_EXISTING_TESTS.get(story['id'], [])
+    tests = _get_existing_tests_for_library(story['id'])
+
+    history = st.session_state.get('wiz_generation_history', [])
+    story_history = [h for h in history if h['story_id'] == story['id']]
+    latest = max(story_history, key=lambda h: h['version']) if story_history else None
+    version_label = f"Version {latest['version']}" if latest else "Imported from Xray"
+    approved_caption = (
+        f"{version_label} &middot; Approved by {latest['author']} &middot; {latest['date']}"
+        if latest else f"{version_label} &middot; Existing test cases linked in Jira/Xray"
+    )
 
     if st.button("Back to test case generator", key="lib_back_to_wizard"):
         st.session_state.wiz_view = 'wizard'
@@ -1418,13 +1742,28 @@ def _render_test_case_library():
         st.markdown('<div style="height:10px;"></div>', unsafe_allow_html=True)
         exp_col, regen_col = st.columns(2)
         with exp_col:
-            st.button("Export to Excel", use_container_width=True, key="lib_export")
+            try:
+                excel_bytes = _build_excel_bytes(tests, story['id'])
+                from datetime import datetime
+                st.download_button(
+                    "Export to Excel",
+                    data=excel_bytes,
+                    file_name=f"test_cases_{story['id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                    key="lib_export",
+                    disabled=len(tests) == 0,
+                )
+            except Exception as e:
+                st.button("Export to Excel", use_container_width=True, disabled=True, key="lib_export_disabled",
+                           help=f"Export failed: {e}")
         with regen_col:
             if st.button("Override & Regenerate", type="primary", use_container_width=True, key="lib_regen"):
                 st.session_state.wiz_view = 'wizard'
                 st.session_state.wiz_step = 3
                 st.session_state.wiz_substep = 'generating'
                 st.session_state.wiz_gen_started = False
+                st.session_state.wiz_gen_transition = True
                 st.rerun()
 
     with st.container(border=True):
@@ -1439,8 +1778,7 @@ def _render_test_case_library():
             st.markdown(
                 f'<div style="text-align:right;">'
                 f'<span class="wiz-badge badge-green">Approved</span>&nbsp;'
-                f'<span class="wiz-meta">{story.get("version", "Version 1")}</span>&nbsp;&nbsp;'
-                f'<span class="wiz-meta">Open in Jira</span></div>',
+                f'<span class="wiz-meta">{version_label}</span></div>',
                 unsafe_allow_html=True
             )
 
@@ -1451,49 +1789,37 @@ def _render_test_case_library():
         unsafe_allow_html=True
     )
 
-    head_col, search_col, prio_col, type_col = st.columns([3, 3, 1.5, 1.5])
+    head_col, search_col = st.columns([3, 3])
     with head_col:
         st.markdown(f"**Existing test cases** &nbsp; `{len(tests)}`")
-        st.caption(f"{story.get('version', 'Version 1')} &middot; Approved by Jamie Davis &middot; Oct 27, 2026")
+        st.caption(approved_caption)
     with search_col:
         st.text_input("Search test cases", placeholder="Search test cases...",
                        label_visibility="collapsed", key="lib_search")
-    with prio_col:
-        st.selectbox("Priority filter", ["All priorities", "High", "Medium", "Low"],
-                      label_visibility="collapsed", key="lib_priority_filter")
-    with type_col:
-        st.selectbox("Type filter", ["All types", "Functional", "Negative", "Boundary", "Security", "Regression"],
-                      label_visibility="collapsed", key="lib_type_filter")
 
     query = st.session_state.get("lib_search", "") or ""
-    prio_filter = st.session_state.get("lib_priority_filter", "All priorities")
-    type_filter = st.session_state.get("lib_type_filter", "All types")
 
     filtered = tests
     if query:
         filtered = [t for t in filtered if query.lower() in t['title'].lower() or query.lower() in t['id'].lower()]
-    if prio_filter != "All priorities":
-        filtered = [t for t in filtered if t['priority'] == prio_filter]
-    if type_filter != "All types":
-        filtered = [t for t in filtered if t['type'] == type_filter]
 
-    header_cols = st.columns([0.4, 2.2, 1.8, 1.8, 1.6, 2, 1, 1, 0.4])
-    headers = ["", "Test Case Title", "Preconditions", "Steps", "Test Data", "Expected Results", "Priority", "Test Type", ""]
+    if not tests:
+        st.caption("No test cases found in the database for this story yet.")
+        return
+
+    header_cols = st.columns([2.6, 2.2, 2.2, 1.8, 2.4])
+    headers = ["Test Case Title", "Preconditions", "Steps", "Test Data", "Expected Results"]
     for col, h in zip(header_cols, headers):
         col.markdown(f'<span class="wiz-meta"><b>{h}</b></span>', unsafe_allow_html=True)
 
-    for i, tc in enumerate(filtered):
-        row_cols = st.columns([0.4, 2.2, 1.8, 1.8, 1.6, 2, 1, 1, 0.4])
-        row_cols[0].checkbox("", key=f"lib_sel_{i}", label_visibility="collapsed")
-        row_cols[1].markdown(
+    for tc in filtered:
+        row_cols = st.columns([2.6, 2.2, 2.2, 1.8, 2.4])
+        row_cols[0].markdown(
             f'<div class="wiz-meta">{tc["id"]}</div><div class="wiz-card-title">{tc["title"]}</div>',
             unsafe_allow_html=True
         )
-        row_cols[2].markdown(f'<div class="wiz-meta">{tc["preconditions"]}</div>', unsafe_allow_html=True)
-        row_cols[3].markdown(f'<div class="wiz-meta">{tc["steps"].replace(chr(10), "<br>")}</div>', unsafe_allow_html=True)
-        row_cols[4].markdown(f'<div class="wiz-meta">{tc["test_data"]}</div>', unsafe_allow_html=True)
-        row_cols[5].markdown(f'<div class="wiz-meta">{tc["expected"]}</div>', unsafe_allow_html=True)
-        row_cols[6].markdown(f'<span class="priority-chip priority-{tc["priority"]}">{tc["priority"]}</span>', unsafe_allow_html=True)
-        row_cols[7].markdown(f'<span class="type-chip">{tc["type"]}</span>', unsafe_allow_html=True)
-        row_cols[8].markdown('<span class="wiz-meta">&#8942;</span>', unsafe_allow_html=True)
+        row_cols[1].markdown(f'<div class="wiz-meta">{tc["preconditions"]}</div>', unsafe_allow_html=True)
+        row_cols[2].markdown(f'<div class="wiz-meta">{tc["steps"].replace(chr(10), "<br>")}</div>', unsafe_allow_html=True)
+        row_cols[3].markdown(f'<div class="wiz-meta">{tc["test_data"]}</div>', unsafe_allow_html=True)
+        row_cols[4].markdown(f'<div class="wiz-meta">{tc["expected"]}</div>', unsafe_allow_html=True)
         st.markdown('<div class="wiz-divider" style="margin:6px 0;"></div>', unsafe_allow_html=True)
