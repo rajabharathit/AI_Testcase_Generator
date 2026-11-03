@@ -11,6 +11,24 @@ from datetime import datetime
 import html
 import re
 
+# Cache PersistentClient instances per persist_directory so that creating
+# multiple ChromaTestCaseStorage() instances in the same process (which
+# happens throughout the UI) reuses the same underlying chromadb client
+# instead of constructing a new one each time. Chromadb raises an error if
+# you try to create a second client for the same path with different
+# settings in-process, which previously caused the code to silently fall
+# back to a deprecated/broken client configuration and made epic/story
+# fetches fail with "0 epics"/"0 stories".
+_CLIENT_CACHE: Dict[str, "chromadb.ClientAPI"] = {}
+
+
+def _get_persistent_client(persist_directory: str):
+    client = _CLIENT_CACHE.get(persist_directory)
+    if client is None:
+        client = chromadb.PersistentClient(path=persist_directory)
+        _CLIENT_CACHE[persist_directory] = client
+    return client
+
 
 class ChromaTestCaseStorage:
     """Storage manager for test cases in ChromaDB with 2-collection architecture.
@@ -109,15 +127,7 @@ class ChromaTestCaseStorage:
     def __init__(self, persist_directory: str = "./chroma_db"):
         """Initialize ChromaDB client with 4 collections (epics, stories, test_cases, imports).
         Test steps are stored as JSON in test_cases metadata."""
-        try:
-            self.client = chromadb.PersistentClient(path=persist_directory)
-        except:
-            # Fallback to old method if PersistentClient not available
-            self.client = chromadb.Client(Settings(
-                chroma_db_impl="duckdb+parquet",
-                persist_directory=persist_directory,
-                anonymized_telemetry=False
-            ))
+        self.client = _get_persistent_client(persist_directory)
 
         # Create or get collections
         self.epics = self.client.get_or_create_collection(

@@ -1,5 +1,5 @@
 """
-New Test Case Generator UI (wizard-style: Select Project -> Select Feature ->
+New Test Case Generator UI (wizard-style: Select Project -> Select Epic ->
 Select Story -> Generate & Review), built to match the Figma mockups.
 
 NOTE: This screen currently uses static mock data only. Backend wiring
@@ -15,7 +15,7 @@ from wizard_mock_data import (
 )
 
 
-STEPS = ["Select project", "Select feature", "Select story", "Generate & review"]
+STEPS = ["Select project", "Select epic", "Select story", "Generate & review"]
 
 
 @contextmanager
@@ -98,6 +98,27 @@ def _get_projects():
     return st.session_state.wiz_live_projects or []
 
 
+def _is_story_or_bug_type(issue_type):
+    """Returns True if the given Jira issue type should be treated as a Story.
+
+    Only "Story" and "Bug" are accepted as child work items under a
+    Feature/Epic. All other types (Test, Sub Execution, Task, etc.) are
+    excluded from the Stories collection, counts, and UI.
+    """
+    return str(issue_type or '').strip().lower() in ('story', 'bug')
+
+
+def _filter_stories_and_bugs(raw_issues):
+    """Filters raw Jira issues (as returned by get_stories_in_epic) down to
+    only Type = Story or Type = Bug, per the child work-item filtering rule."""
+    filtered = []
+    for issue in raw_issues or []:
+        issue_type = (issue.get('fields', {}) or {}).get('issuetype', {}).get('name', '')
+        if _is_story_or_bug_type(issue_type):
+            filtered.append(issue)
+    return filtered
+
+
 def _epic_coverage_stats(chroma, epic_key, jira_service=None, fallback_story_count=0):
     """Returns (story_count, coverage) for an epic using ChromaDB stats.
 
@@ -110,15 +131,23 @@ def _epic_coverage_stats(chroma, epic_key, jira_service=None, fallback_story_cou
     story_count = fallback_story_count
     coverage = 0.0
     try:
-        stats = chroma.get_statistics_by_epic(epic_key)
-        total_stories = stats.get('total_stories', 0)
+        # Filter to Story/Bug only - chroma.get_statistics_by_epic() counts every
+        # stored row regardless of type, which would include stale cached
+        # Test/Sub Execution/Task entries from before this filter existed.
+        stored_stories = [
+            s for s in (chroma.get_stories_by_epic(epic_key) or [])
+            if _is_story_or_bug_type(s.get('issue_type', ''))
+        ]
+        total_stories = len(stored_stories)
         if total_stories:
             story_count = total_stories
-            stories_with_tests = stats.get('stories_with_tests', 0)
+            stories_with_tests = len([
+                s for s in stored_stories if int(s.get('test_case_count', '0') or 0) > 0
+            ])
             coverage = stories_with_tests / total_stories
         elif jira_service is not None:
             try:
-                story_count = len(jira_service.get_stories_in_epic(epic_key))
+                story_count = len(_filter_stories_and_bugs(jira_service.get_stories_in_epic(epic_key)))
             except Exception:
                 pass
     except Exception:
@@ -198,7 +227,7 @@ def _get_features_for_project(project_key):
                     status = (fields.get('status') or {}).get('name', 'To Do')
 
                     try:
-                        story_count = len(jira_service.get_stories_in_epic(epic_key))
+                        story_count = len(_filter_stories_and_bugs(jira_service.get_stories_in_epic(epic_key)))
                     except Exception:
                         story_count = 0
 
@@ -449,6 +478,12 @@ def _get_stories_for_feature(project_key, feature_key):
         # Treat cache as stale if any story is missing a real status (older
         # cache entries predate capturing status/priority/assignee from Jira) -
         # fall through to a live re-fetch instead of showing an incorrect default.
+        # Only treat cached entries with a known Story/Bug type as valid Stories;
+        # entries with any other (or missing) issue_type are excluded and force
+        # a fresh Jira fetch so previously-cached non-Story/Bug items don't leak in.
+        stored_stories = [
+            s for s in stored_stories if _is_story_or_bug_type(s.get('issue_type', ''))
+        ]
         cache_is_complete = stored_stories and all(s.get('status') for s in stored_stories)
         if cache_is_complete:
             for s in stored_stories:
@@ -459,7 +494,7 @@ def _get_stories_for_feature(project_key, feature_key):
         else:
             jira_service = st.session_state.get('jira_service')
             if jira_service is not None:
-                raw_stories = jira_service.get_stories_in_epic(feature_key)
+                raw_stories = _filter_stories_and_bugs(jira_service.get_stories_in_epic(feature_key))
                 for issue in raw_stories:
                     story_key = issue.get('key', '')
                     fields = issue.get('fields', {}) or {}
@@ -863,13 +898,21 @@ def _render_select_project():
             else:
                 st.caption("Select a project to continue")
         with right:
-            if st.button("Continue to features", type="primary", use_container_width=True,
+            if st.button("Continue to epics", type="primary", use_container_width=True,
                           disabled=not st.session_state.wiz_project, key="wiz_continue_to_features"):
                 st.session_state.wiz_step = 1
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown(f"**Select a project** &nbsp; `{len(all_projects)}`")
+    proj_label_col, proj_count_col = st.columns([3, 2])
+    with proj_label_col:
+        st.markdown("**Select a project**")
+    with proj_count_col:
+        st.markdown(
+            f'<div style="text-align:right;color:#000;font-size:1rem;font-weight:600;">Total Projects: '
+            f'<span style="color:#16a34a;font-weight:700;">{len(all_projects)}</span></div>',
+            unsafe_allow_html=True
+        )
 
     projects = [p for p in all_projects if query.lower() in p['name'].lower() or query.lower() in p['key'].lower()] if query else all_projects
 
@@ -895,14 +938,14 @@ def _render_select_project():
 def _render_select_feature():
     proj = next(p for p in _get_projects() if p['key'] == st.session_state.wiz_project)
     if 'wiz_features_by_project' not in st.session_state or proj['key'] not in st.session_state.wiz_features_by_project:
-        with _page_loading_overlay(f"Loading features for {proj['name']}..."):
+        with _page_loading_overlay(f"Loading epics for {proj['name']}..."):
             features = _get_features_for_project(proj['key'])
     else:
         features = _get_features_for_project(proj['key'])
 
     st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
-    st.markdown('<div class="wiz-title">Choose a feature</div>', unsafe_allow_html=True)
-    st.markdown('<div class="wiz-subtitle">Focus your test coverage on a feature within your selected project.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">Choose an epic</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-subtitle">Focus your test coverage on an epic within your selected project.</div>', unsafe_allow_html=True)
     _render_stepper(1)
 
     last_updated_values = [f.get("last_updated") for f in features if f.get("last_updated")]
@@ -920,7 +963,7 @@ def _render_select_feature():
         st.markdown(
             f'<div class="wiz-meta">SELECTED PROJECT</div>'
             f'<div class="wiz-card-title">{proj["name"]}</div>'
-            f'<div class="wiz-meta">{len(features)} features &middot; {sum(f.get("stories", 0) for f in features)} stories</div>'
+            f'<div class="wiz-meta">{len(features)} epics &middot; {sum(f.get("stories", 0) for f in features)} stories</div>'
             f'<div class="wiz-meta" title="Updated whenever a feature&#39;s stories/test cases are fetched from Jira, either automatically on first open or via that feature&#39;s Fetch from Jira button">Last fetched from Jira: {last_updated_display}</div>',
             unsafe_allow_html=True
         )
@@ -939,7 +982,7 @@ def _render_select_feature():
                 feat = next(f for f in features if f['key'] == st.session_state.wiz_feature)
                 st.markdown(f"**{feat['name']} &middot; {feat['stories']} stories**")
             else:
-                st.caption("Select a feature to continue")
+                st.caption("Select an epic to continue")
         with back_col:
             if st.button("Back to projects", use_container_width=True, key="wiz_back_to_projects"):
                 st.session_state.wiz_step = 0
@@ -956,10 +999,10 @@ def _render_select_feature():
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-    st.markdown('<div class="wiz-section-heading">FEATURE LIST</div>', unsafe_allow_html=True)
-    feat_title_col, feat_refresh_col = st.columns([3, 2])
-    with feat_title_col:
-        st.markdown(f"**Features in {proj['name']}** &nbsp; `{len(features)}`")
+    feat_search_col, feat_refresh_col = st.columns([3, 2])
+    with feat_search_col:
+        query = st.text_input("Search epics", placeholder="Search epics...",
+                               label_visibility="collapsed", key="wiz_feature_search")
     with feat_refresh_col:
         if st.button("Get latest updates", use_container_width=True, key="wiz_refresh_features"):
             try:
@@ -969,8 +1012,16 @@ def _render_select_feature():
                 pass
             st.session_state.wiz_features_by_project.pop(proj['key'], None)
             st.rerun()
-    query = st.text_input("Search features", placeholder="Search features...",
-                           label_visibility="collapsed", key="wiz_feature_search")
+
+    feat_title_col, feat_count_col = st.columns([3, 2])
+    with feat_title_col:
+        st.markdown("**Select an epic**")
+    with feat_count_col:
+        st.markdown(
+            f'<div style="text-align:right;color:#000;font-size:1rem;font-weight:600;">Total Epics: '
+            f'<span style="color:#16a34a;font-weight:700;">{len(features)}</span></div>',
+            unsafe_allow_html=True
+        )
     filtered = [f for f in features if query.lower() in f['name'].lower()] if query else features
 
     for feat in filtered:
@@ -999,7 +1050,7 @@ def _render_select_feature():
                     except Exception:
                         feat_last_updated_display = feat_last_updated
                 if st.button("Get latest stories", key=f"wiz_feat_refresh_{feat['key']}", use_container_width=True,
-                             help=f"Last fetched from Jira: {feat_last_updated_display}. Click to re-fetch this feature's stories and test cases fresh from Jira/Xray."):
+                             help=f"Last fetched from Jira: {feat_last_updated_display}. Click to re-fetch this epics's stories and test cases fresh from Jira/Xray."):
                     with _page_loading_overlay(f"Fetching {feat['name']} from Jira..."):
                         try:
                             from chroma_storage import ChromaTestCaseStorage
@@ -1055,7 +1106,7 @@ def _render_select_story():
             else:
                 st.caption("Select a story to continue")
         with back_col:
-            if st.button("Back to features", use_container_width=True, key="wiz_back_to_features"):
+            if st.button("Back to epics", use_container_width=True, key="wiz_back_to_epics"):
                 st.session_state.wiz_step = 1
                 st.session_state.wiz_dialog = None
                 st.rerun()
@@ -1077,35 +1128,45 @@ def _render_select_story():
         st.caption("PROJECT")
         st.markdown(f"**{proj['name']}**")
     with feat_col:
-        st.caption("FEATURE")
+        st.caption("EPIC")
         st.markdown(f"**{feat['name']}**")
+
+    story_search_col, story_refresh_col = st.columns([3, 2])
+    with story_search_col:
+        query = st.text_input("Search stories", placeholder="Search by story ID or title...",
+                               label_visibility="collapsed", key="wiz_story_search")
+    with story_refresh_col:
+        if st.button("Get latest stories", use_container_width=True, key="wiz_refresh_stories"):
+            try:
+                from chroma_storage import ChromaTestCaseStorage
+                chroma = ChromaTestCaseStorage()
+                for s in stories:
+                    if s.get('id'):
+                        chroma.stories.delete(ids=[s['id']])
+            except Exception:
+                pass
+            st.session_state.wiz_stories_by_feature.pop(feat['key'], None)
+            st.rerun()
+
+    story_title_row_col, story_count_row_col = st.columns([3, 2])
+    with story_title_row_col:
+        st.markdown(
+            '<div style="font-weight:600;font-size:1rem;height:22px;">Select a story</div>',
+            unsafe_allow_html=True
+        )
+    with story_count_row_col:
+        st.markdown(
+            f'<div style="text-align:right;color:#000;font-size:1rem;font-weight:600;height:22px;">Total Stories: '
+            f'<span style="color:#16a34a;font-weight:700;">{len(stories)}</span></div>',
+            unsafe_allow_html=True
+        )
+
+    st.markdown('<div style="height:14px;"></div>', unsafe_allow_html=True)
 
     list_col, preview_col = st.columns([3, 2])
 
     with list_col:
-        st.markdown('<div class="wiz-section-heading">USER STORIES</div>', unsafe_allow_html=True)
-        story_title_col, story_refresh_col = st.columns([3, 2])
-        with story_title_col:
-            st.markdown(f"**User stories** &nbsp; `{len(stories)}`")
-        with story_refresh_col:
-            if st.button("Get latest stories", use_container_width=True, key="wiz_refresh_stories"):
-                try:
-                    from chroma_storage import ChromaTestCaseStorage
-                    chroma = ChromaTestCaseStorage()
-                    for s in stories:
-                        if s.get('id'):
-                            chroma.stories.delete(ids=[s['id']])
-                except Exception:
-                    pass
-                st.session_state.wiz_stories_by_feature.pop(feat['key'], None)
-                st.rerun()
-        query = st.text_input("Search stories", placeholder="Search by story ID or title...",
-                               label_visibility="collapsed", key="wiz_story_search")
         filtered = [s for s in stories if query.lower() in s['id'].lower() or query.lower() in s['title'].lower()] if query else stories
-
-        # Default to selecting the first story in the list if none is picked yet.
-        if not st.session_state.wiz_story and filtered:
-            st.session_state.wiz_story = filtered[0]['id']
 
         for story in filtered:
             is_selected = st.session_state.wiz_story == story['id']
@@ -1117,8 +1178,10 @@ def _render_select_story():
                 st.rerun()
 
     with preview_col:
-        st.markdown('<div class="wiz-section-heading">STORY PREVIEW</div>', unsafe_allow_html=True)
-        st.markdown("**Story preview**")
+        st.markdown(
+            '<div class="wiz-section-heading" style="display:flex;align-items:center;height:22px;margin-bottom:0;">STORY PREVIEW</div>',
+            unsafe_allow_html=True
+        )
         story = next((s for s in stories if s['id'] == st.session_state.wiz_story), None) \
             if st.session_state.wiz_story else None
         if st.session_state.wiz_story and story is None:
@@ -1180,7 +1243,7 @@ def _dialog_fetch_from_jira():
     st.markdown("#### Get latest updates from Jira")
     st.caption(
         "Story details not found in the database. Get the latest updates from Jira and generate "
-        "test cases using this story and related stories in the same feature?"
+        "test cases using this story and related stories in the same epic?"
     )
     st.markdown(
         f'<div class="wiz-dialog-card">'
@@ -1272,7 +1335,7 @@ def _selector_pill_row():
         st.caption("PROJECT")
         st.markdown(f"**{proj['name']}**")
     with c2:
-        st.caption("FEATURE")
+        st.caption("EPIC")
         st.markdown(f"**{feat['name']}**")
     with c3:
         st.caption("STORY")
@@ -1364,7 +1427,7 @@ def _render_generation_progress():
     with top_left:
         st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
         st.markdown('<div class="wiz-title">Turning requirements into coverage</div>', unsafe_allow_html=True)
-        st.markdown('<div class="wiz-subtitle">AI is creating test cases using your selected story and related feature context.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="wiz-subtitle">AI is creating test cases using your selected story and related epic context.</div>', unsafe_allow_html=True)
     with top_right:
         st.markdown('<div style="text-align:right;color:#2f6fed;font-weight:700;margin-top:8px;">Generating</div>', unsafe_allow_html=True)
 
