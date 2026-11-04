@@ -407,27 +407,106 @@ class XrayCloudClient:
         )
 
         test_key = test_issue['key']
+        test_issue_id = test_issue['id']
         print(f"{Colors.GREEN}Test issue created: {test_key}{Colors.RESET}")
 
         # Step 2: Add test steps to Xray
         print(f"Adding test steps to Xray...")
-        self.add_test_steps(test_key, steps)
+        steps_ok = self.add_test_steps(test_key, steps, issue_id=test_issue_id)
+        if not steps_ok:
+            raise Exception(f"Test issue {test_key} was created but one or more steps failed to save in Xray")
         print(f"{Colors.GREEN}Test steps added to {test_key}{Colors.RESET}")
 
         return {
             'key': test_key,
-            'id': test_issue['id'],
+            'id': test_issue_id,
             'summary': summary,
             'steps_count': len(steps)
         }
 
-    def add_test_steps(self, test_key: str, steps: List[Dict]) -> bool:
+    def add_test_steps(self, test_key: str, steps: List[Dict], issue_id: str = None) -> bool:
         """
-        Add/update test steps to an existing test in Xray
+        Add/update test steps to an existing Manual test in Xray Cloud.
+
+        Xray Cloud does not expose a REST endpoint for managing test steps
+        (that only exists for Xray Server/Data Center) - steps must be added
+        one at a time via the Xray Cloud GraphQL API's addTestStep mutation,
+        which requires the Jira issue's internal numeric id (not its key).
 
         Args:
-            test_key: Test issue key (e.g., 'AGRDIG-6000')
-            steps: List of test steps
+            test_key: Test issue key (e.g., 'AGRDIG-6000'), used to resolve
+                      the issue id if issue_id is not already known.
+            steps: List of test steps [{'Action': '...', 'Data': '...', 'Expected Result': '...'}]
+            issue_id: Jira internal issue id for the test, if already known
+                      (avoids an extra lookup call).
+
+        Returns:
+            True if all steps were added successfully, False if any failed.
+        """
+        if not self.token:
+            self.authenticate()
+
+        if issue_id is None:
+            from jira_service import JiraService
+            jira_service = JiraService()
+            issue = jira_service.get_issue(test_key, fields=['summary'])
+            issue_id = issue.get('id')
+            if not issue_id:
+                print(f"Error adding steps to {test_key}: could not resolve issue id")
+                return False
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+
+        mutation = """
+        mutation AddTestStep($issueId: String!, $step: CreateStepInput!) {
+            addTestStep(issueId: $issueId, step: $step) {
+                id
+            }
+        }
+        """
+
+        all_ok = True
+        for step in steps:
+            variables = {
+                "issueId": str(issue_id),
+                "step": {
+                    "action": step.get('Action', '') or '',
+                    "data": step.get('Data', '') or '',
+                    "result": step.get('Expected Result', '') or ''
+                }
+            }
+            try:
+                response = requests.post(
+                    self.graphql_url,
+                    json={"query": mutation, "variables": variables},
+                    headers=headers,
+                    timeout=30
+                )
+                if not response.ok:
+                    print(f"Error adding step to {test_key}: {response.status_code} {response.text}")
+                    all_ok = False
+                    continue
+                data = response.json()
+                if 'errors' in data:
+                    error_msg = data['errors'][0].get('message', 'Unknown GraphQL error')
+                    print(f"Error adding step to {test_key}: {error_msg}")
+                    all_ok = False
+            except requests.exceptions.RequestException as e:
+                print(f"Error adding step to {test_key}: {str(e)}")
+                all_ok = False
+
+        return all_ok
+
+    def remove_all_test_steps(self, issue_id: str) -> bool:
+        """
+        Remove all existing steps from a Manual test in Xray Cloud, so new
+        steps can be added fresh (used when overriding an existing test).
+
+        Args:
+            issue_id: Jira internal issue id for the test
 
         Returns:
             True if successful
@@ -435,35 +514,76 @@ class XrayCloudClient:
         if not self.token:
             self.authenticate()
 
-        # Format steps for Xray API
-        formatted_steps = []
-        for idx, step in enumerate(steps, 1):
-            formatted_steps.append({
-                "action": step.get('Action', ''),
-                "data": step.get('Data', ''),
-                "result": step.get('Expected Result', '')
-            })
-
-        # Xray REST API endpoint to update test steps
-        url = f"{self.base_url}/test/{test_key}/step"
-
         headers = {
             "Authorization": f"Bearer {self.token}",
             "Content-Type": "application/json"
         }
 
+        mutation = """
+        mutation RemoveAllTestSteps($issueId: String!) {
+            removeAllTestSteps(issueId: $issueId)
+        }
+        """
+        variables = {"issueId": str(issue_id)}
+
         try:
             response = requests.post(
-                url,
-                json={"steps": formatted_steps},
+                self.graphql_url,
+                json={"query": mutation, "variables": variables},
                 headers=headers,
                 timeout=30
             )
-            response.raise_for_status()
+            if not response.ok:
+                print(f"Error removing steps for issue {issue_id}: {response.status_code} {response.text}")
+                return False
+            data = response.json()
+            if 'errors' in data:
+                error_msg = data['errors'][0].get('message', 'Unknown GraphQL error')
+                print(f"Error removing steps for issue {issue_id}: {error_msg}")
+                return False
             return True
         except requests.exceptions.RequestException as e:
-            print(f"Error adding steps to {test_key}: {str(e)}")
+            print(f"Error removing steps for issue {issue_id}: {str(e)}")
             return False
+
+    def update_test_in_jira(self, test_key: str, test_issue_id: str,
+                           summary: str, steps: List[Dict]) -> Dict:
+        """
+        Update an existing Test issue's title and steps (used by the
+        "Override" push option: overwrites a currently-linked test instead
+        of creating a new one).
+
+        Args:
+            test_key: Existing Test issue key (e.g., 'AGRDIG-6000')
+            test_issue_id: Jira internal issue id for the test
+            summary: New test case title
+            steps: New list of test steps
+
+        Returns:
+            Updated test data with key
+        """
+        if not self.token:
+            self.authenticate()
+
+        from jira_service import JiraService
+        jira_service = JiraService()
+
+        print(f"Updating Test issue in Jira: {test_key}")
+        jira_service.update_issue_summary(test_key, summary)
+
+        # Replace steps: remove all existing ones, then add the new set
+        self.remove_all_test_steps(test_issue_id)
+        steps_ok = self.add_test_steps(test_key, steps, issue_id=test_issue_id)
+        if not steps_ok:
+            raise Exception(f"Test issue {test_key} title was updated but one or more steps failed to save in Xray")
+        print(f"{Colors.GREEN}Test issue updated: {test_key}{Colors.RESET}")
+
+        return {
+            'key': test_key,
+            'id': test_issue_id,
+            'summary': summary,
+            'steps_count': len(steps)
+        }
 
     def create_test_execution(self, project_key: str, test_keys: List[str],
                              summary: str = None, story_key: str = None) -> Dict:

@@ -954,7 +954,7 @@ class JiraService:
 
             # Link to story if provided
             if story_key and 'key' in response:
-                self.link_issue(response['key'], story_key, link_type="Tests")
+                self.link_issue(response['key'], story_key, link_type="Test")
 
             return response
 
@@ -993,7 +993,7 @@ class JiraService:
 
             # Link to story if provided
             if story_key and 'key' in response:
-                self.link_issue(response['key'], story_key, link_type="Tests")
+                self.link_issue(response['key'], story_key, link_type="Test")
 
             return response
 
@@ -1001,14 +1001,14 @@ class JiraService:
             raise Exception(f"Failed to create test execution: {str(e)}")
 
     def link_issue(self, issue_key: str, linked_issue_key: str,
-                  link_type: str = "Tests") -> bool:
+                  link_type: str = "Test") -> bool:
         """
         Create a link between two issues
 
         Args:
             issue_key: Source issue key
             linked_issue_key: Target issue key to link to
-            link_type: Link type name (default: "Tests")
+            link_type: Link type name (default: "Test", the Xray-provided link type with inward "is tested by" / outward "tests")
 
         Returns:
             True if successful
@@ -1033,3 +1033,90 @@ class JiraService:
         except Exception as e:
             print(f"Warning: Failed to link {issue_key} to {linked_issue_key}: {str(e)}")
             return False
+
+    def update_issue_summary(self, issue_key: str, summary: str) -> bool:
+        """
+        Update the summary (title) of an existing issue
+
+        Args:
+            issue_key: Issue key to update (e.g., 'AGRDIG-4083')
+            summary: New summary text
+
+        Returns:
+            True if successful
+        """
+        endpoint = f"/rest/api/3/issue/{issue_key}"
+        payload = {
+            "fields": {
+                "summary": summary
+            }
+        }
+
+        try:
+            self._make_request("PUT", endpoint, data=payload)
+            return True
+        except Exception as e:
+            raise Exception(f"Failed to update issue {issue_key}: {str(e)}")
+
+    def get_issue_links(self, issue_key: str) -> List[Dict]:
+        """
+        Get all issue links for an issue
+
+        Args:
+            issue_key: Issue key (e.g., 'AGRDIG-123')
+
+        Returns:
+            List of dicts: {'link_id': str, 'linked_key': str, 'type_name': str}
+        """
+        issue = self.get_issue(issue_key, fields=['issuelinks'])
+        issue_links = issue.get('fields', {}).get('issuelinks', [])
+
+        results = []
+        for link in issue_links:
+            linked_issue = link.get('inwardIssue') or link.get('outwardIssue')
+            if not linked_issue:
+                continue
+            results.append({
+                'link_id': link.get('id'),
+                'linked_key': linked_issue.get('key'),
+                'type_name': link.get('type', {}).get('name', '')
+            })
+        return results
+
+    def delete_issue_link(self, link_id: str) -> bool:
+        """
+        Delete an issue link by its link id
+
+        Args:
+            link_id: The issue link id (as returned by get_issue_links)
+
+        Returns:
+            True if successful
+        """
+        endpoint = f"/rest/api/3/issueLink/{link_id}"
+        try:
+            self._make_request("DELETE", endpoint)
+            return True
+        except Exception as e:
+            print(f"Warning: Failed to delete issue link {link_id}: {str(e)}")
+            return False
+
+    def unlink_issue(self, issue_key: str, linked_issue_key: str,
+                    link_type: str = "Test") -> bool:
+        """
+        Remove the link between two issues
+
+        Args:
+            issue_key: One side of the link
+            linked_issue_key: Other side of the link
+            link_type: Link type name to match (default: "Test")
+
+        Returns:
+            True if a matching link was found and removed, False otherwise
+        """
+        links = self.get_issue_links(issue_key)
+        for link in links:
+            if link['linked_key'] == linked_issue_key and link['type_name'] == link_type:
+                return self.delete_issue_link(link['link_id'])
+        print(f"Warning: No '{link_type}' link found between {issue_key} and {linked_issue_key}")
+        return False

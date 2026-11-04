@@ -1520,6 +1520,146 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
         raise
 
 
+def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", existing_test_keys=None):
+    """Create/update Jira Test issue(s) (with Xray steps) for the approved
+    test cases and link them to the story.
+
+    Args:
+        mode: one of "override", "unlink", "add" - how to handle test cases
+              already linked to the story (see dialog text for definitions).
+        existing_test_keys: list of Jira Test issue keys currently linked to
+              the story (only needed/used for "override" and "unlink").
+
+    Returns {'created': [...], 'updated': [...], 'failed': [...]}.
+    """
+    xray_client = _get_xray_client()
+    if xray_client is None:
+        return {'created': [], 'updated': [], 'failed': [(tc.get('title', ''), 'Xray client not available. Check Xray credentials.') for tc in approved_tests]}
+
+    existing_test_keys = existing_test_keys or []
+    created = []
+    updated = []
+    failed = []
+
+    from jira_service import JiraService
+
+    if mode == "unlink":
+        jira_service = JiraService()
+        for test_key in existing_test_keys:
+            jira_service.unlink_issue(test_key, story['id'], link_type="Test")
+
+    if mode == "override" and existing_test_keys:
+        jira_service = JiraService()
+        for idx, tc in enumerate(approved_tests):
+            try:
+                if idx < len(existing_test_keys):
+                    test_key = existing_test_keys[idx]
+                    issue = jira_service.get_issue(test_key, fields=['summary'])
+                    result = xray_client.update_test_in_jira(
+                        test_key=test_key,
+                        test_issue_id=issue.get('id'),
+                        summary=tc.get('title', ''),
+                        steps=_tc_steps_list(tc),
+                    )
+                    tc['jira_test_key'] = result.get('key')
+                    updated.append(result.get('key'))
+                else:
+                    result = xray_client.create_test_in_jira(
+                        project_key=proj.get('key'),
+                        summary=tc.get('title', ''),
+                        steps=_tc_steps_list(tc),
+                        story_key=story['id'],
+                        description=tc.get('preconditions', '') or '',
+                    )
+                    tc['jira_test_key'] = result.get('key')
+                    created.append(result.get('key'))
+            except Exception as e:
+                print(f"[WIZ-JIRA] Failed to push test case '{tc.get('title', '')}' to Jira: {e}")
+                failed.append((tc.get('title', ''), str(e)))
+        return {'created': created, 'updated': updated, 'failed': failed}
+
+    for tc in approved_tests:
+        try:
+            result = xray_client.create_test_in_jira(
+                project_key=proj.get('key'),
+                summary=tc.get('title', ''),
+                steps=_tc_steps_list(tc),
+                story_key=story['id'],
+                description=tc.get('preconditions', '') or '',
+            )
+            tc['jira_test_key'] = result.get('key')
+            created.append(result.get('key'))
+        except Exception as e:
+            print(f"[WIZ-JIRA] Failed to push test case '{tc.get('title', '')}' to Jira: {e}")
+            failed.append((tc.get('title', ''), str(e)))
+    return {'created': created, 'updated': updated, 'failed': failed}
+
+
+@st.dialog("Push test cases to Jira")
+def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
+    xray_client = _get_xray_client()
+    existing_test_keys = []
+    if xray_client is not None:
+        try:
+            existing_test_keys = xray_client.get_tests_for_story(story['id'])
+        except Exception:
+            existing_test_keys = []
+
+    if not existing_test_keys:
+        st.write(
+            f"This will create **{len(approved_tests)}** new Test issue(s) in Jira project "
+            f"**{proj.get('key')}** and link them to story **{story['id']}**."
+        )
+        st.caption("This creates real issues in Jira and cannot be undone automatically.")
+        cancel_col, confirm_col = st.columns(2)
+        with cancel_col:
+            if st.button("Cancel", use_container_width=True, key="wiz_jira_push_cancel"):
+                st.session_state.wiz_show_jira_confirm = False
+                st.rerun()
+        with confirm_col:
+            if st.button("Yes, push to Jira", type="primary", use_container_width=True, key="wiz_jira_push_confirm"):
+                with st.spinner(f"Creating {len(approved_tests)} test case(s) in Jira..."):
+                    result = _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add")
+                st.session_state.wiz_jira_push_result = result
+                st.session_state.wiz_show_jira_confirm = False
+                st.rerun()
+        return
+
+    st.write(
+        f"Story **{story['id']}** already has **{len(existing_test_keys)}** test case(s) in Jira: "
+        f"{', '.join(existing_test_keys)}."
+    )
+    st.write(f"You are about to push **{len(approved_tests)}** newly generated test case(s). What should happen to the existing ones?")
+
+    choice = st.radio(
+        "Choose an option",
+        options=["override", "unlink", "add"],
+        format_func=lambda v: {
+            "override": "Replace existing test cases - update their titles and steps with the new ones (extra new ones are added if you have more)",
+            "unlink": "Remove existing test cases from this story and add the new ones instead",
+            "add": "Keep existing test cases and add the new ones alongside them",
+        }[v],
+        key="wiz_jira_push_mode",
+    )
+    st.caption("This updates real data in Jira and cannot be undone automatically.")
+
+    cancel_col, confirm_col = st.columns(2)
+    with cancel_col:
+        if st.button("Cancel", use_container_width=True, key="wiz_jira_push_cancel_existing"):
+            st.session_state.wiz_show_jira_confirm = False
+            st.rerun()
+    with confirm_col:
+        if st.button("Confirm", type="primary", use_container_width=True, key="wiz_jira_push_confirm_existing"):
+            with st.spinner(f"Updating Jira for {len(approved_tests)} test case(s)..."):
+                result = _push_approved_tests_to_jira(
+                    proj, feat, story, approved_tests,
+                    mode=choice, existing_test_keys=existing_test_keys,
+                )
+            st.session_state.wiz_jira_push_result = result
+            st.session_state.wiz_show_jira_confirm = False
+            st.rerun()
+
+
 def _record_generation_history(story, approved_tests):
     """Append a record of this save to the in-session generation history list,
     shown on the "Generation history" screen. Version number increments per
@@ -1623,9 +1763,25 @@ def _render_review_test_cases():
 
     st.markdown('<div class="wiz-section-heading">ACTIONS</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="wiz-meta">{len(approved_tests)} of {len(st.session_state.wiz_tests)} test cases approved</div>', unsafe_allow_html=True)
+    jira_push_result = st.session_state.pop('wiz_jira_push_result', None)
+    if jira_push_result is not None:
+        created = jira_push_result.get('created', [])
+        updated = jira_push_result.get('updated', [])
+        failed = jira_push_result.get('failed', [])
+        if created:
+            st.success(f"Created {len(created)} test case(s) in Jira: {', '.join(created)}")
+        if updated:
+            st.success(f"Updated {len(updated)} existing test case(s) in Jira: {', '.join(updated)}")
+        if failed:
+            failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
+            st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")
+
+    if st.session_state.get('wiz_show_jira_confirm'):
+        _confirm_push_to_jira_dialog(proj, feat, story, approved_tests)
+
     with st.bottom:
         st.markdown('<div class="wiz-bottom-bar">', unsafe_allow_html=True)
-        back_col, regen_col, export_col, save_col = st.columns([1, 1, 1, 1])
+        back_col, regen_col, export_col, save_col, jira_col = st.columns([1, 1, 1, 1, 1])
         with back_col:
             if st.button("Back to story", use_container_width=True, key="wiz_review_back"):
                 st.session_state.wiz_step = 2
@@ -1658,6 +1814,11 @@ def _render_review_test_cases():
                 _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
                 _record_generation_history(story, approved_tests)
                 st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
+        with jira_col:
+            if st.button("Push to Jira", use_container_width=True, key="wiz_review_push_jira",
+                          disabled=len(approved_tests) == 0):
+                st.session_state.wiz_show_jira_confirm = True
+                st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
 
