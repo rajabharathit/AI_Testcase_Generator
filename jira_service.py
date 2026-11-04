@@ -5,6 +5,7 @@ Handles all interactions with Jira REST APIs
 import requests
 from typing import Dict, List, Optional, Any
 from requests.auth import HTTPBasicAuth
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from config import Config
 import time
 
@@ -37,7 +38,11 @@ class JiraService:
             "Content-Type": "application/json"
         }
         self._authenticated = False
-    
+        # Reuse one HTTP connection (TCP/TLS) across every request made by this
+        # instance instead of opening/closing a new connection per call -
+        # this instance lives for the whole Streamlit session.
+        self._session = requests.Session()
+
     def _make_request(self, method: str, endpoint: str, params: Dict = None, data: Dict = None) -> Dict:
         """
         Make HTTP request to Jira API
@@ -57,7 +62,7 @@ class JiraService:
         url = f"{self.base_url}{endpoint}"
 
         try:
-            response = requests.request(
+            response = self._session.request(
                 method=method,
                 url=url,
                 headers=self.headers,
@@ -226,7 +231,7 @@ class JiraService:
         url = f"{self.base_url}/rest/api/3/search/jql"
 
         try:
-            response = requests.get(
+            response = self._session.get(
                 url,
                 headers=self.headers,
                 auth=self.auth,
@@ -673,6 +678,87 @@ class JiraService:
         except Exception as e:
             print(f"Error fetching epics for project {project_key}: {e}")
             return []
+
+    def _count_stories_for_epic_chunk(self, epic_keys_chunk: List[str], max_results: int = 100) -> Dict[str, int]:
+        """Fetch story counts for a chunk of epics using a single batched
+        JQL query (`parent in (...)`), paginating as needed. Counts how many
+        returned stories belong to each parent/epic key.
+
+        This is the unit of work handed to each worker thread by
+        get_story_counts_for_epics, so multiple chunks can be fetched from
+        Jira concurrently instead of one-request-per-epic sequentially.
+        """
+        counts = {key: 0 for key in epic_keys_chunk}
+        if not epic_keys_chunk:
+            return counts
+        keys_list = ", ".join(epic_keys_chunk)
+        jql = f'parent in ({keys_list})'
+        next_page_token = None
+        try:
+            while True:
+                result = self.search_issues(
+                    jql=jql,
+                    max_results=max_results,
+                    fields=['parent'],
+                    nextPageToken=next_page_token
+                )
+                issues = result.get('issues', []) if result else []
+                if not issues:
+                    break
+                for issue in issues:
+                    parent_key = (issue.get('fields', {}) or {}).get('parent', {}).get('key')
+                    if parent_key in counts:
+                        counts[parent_key] += 1
+                next_page_token = result.get('nextPageToken')
+                if not next_page_token:
+                    break
+        except Exception as e:
+            print(f"Error batch-counting stories for epics {epic_keys_chunk}: {e}")
+        return counts
+
+    def get_story_counts_for_epics(self, project_key: str, epic_keys: List[str],
+                                    chunk_size: int = 50, max_workers: int = 5) -> Dict[str, int]:
+        """Get the story count for many epics at once.
+
+        Instead of issuing one Jira request per epic (N+1 calls, the main
+        cause of slow "select project -> retrieve epics" loads for projects
+        with many epics), this batches epic keys into JQL `parent in (...)`
+        queries (a handful of calls instead of N) and, when there's more
+        than one chunk, fetches those chunks concurrently via a thread pool
+        since each chunk is an independent network request with no
+        dependency on the others.
+
+        Args:
+            project_key: Jira project key (used only for logging context)
+            epic_keys: List of epic keys to get story counts for
+            chunk_size: Max epics per JQL `in (...)` clause
+            max_workers: Max concurrent chunk requests
+
+        Returns:
+            Dict mapping epic_key -> story_count (0 for epics with no stories)
+        """
+        counts: Dict[str, int] = {key: 0 for key in epic_keys}
+        if not epic_keys:
+            return counts
+
+        chunks = [epic_keys[i:i + chunk_size] for i in range(0, len(epic_keys), chunk_size)]
+
+        if len(chunks) == 1:
+            counts.update(self._count_stories_for_epic_chunk(chunks[0]))
+            return counts
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(chunks))) as executor:
+            future_to_chunk = {
+                executor.submit(self._count_stories_for_epic_chunk, chunk): chunk
+                for chunk in chunks
+            }
+            for future in as_completed(future_to_chunk):
+                try:
+                    counts.update(future.result())
+                except Exception as e:
+                    print(f"Error in parallel story-count chunk for project {project_key}: {e}")
+
+        return counts
 
     def get_stories_in_epic(self, epic_key: str,
                            max_results: int = 100) -> List[Dict]:

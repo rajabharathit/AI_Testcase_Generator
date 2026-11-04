@@ -98,62 +98,6 @@ def _get_projects():
     return st.session_state.wiz_live_projects or []
 
 
-def _epic_coverage_stats(chroma, epic_key, jira_service=None, fallback_story_count=0):
-    """Returns (story_count, coverage) for an epic using ChromaDB stats.
-
-    coverage = fraction of the epic's stories that already have at least
-    one generated test case linked to them (0.0 - 1.0).
-    If ChromaDB has no stories recorded yet for this epic (e.g. stories were
-    never imported into the local DB), falls back to a live Jira story count
-    with 0% coverage, since coverage can't be known without imported stories.
-    """
-    story_count = fallback_story_count
-    coverage = 0.0
-    try:
-        stats = chroma.get_statistics_by_epic(epic_key)
-        total_stories = stats.get('total_stories', 0)
-        if total_stories:
-            story_count = total_stories
-            stories_with_tests = stats.get('stories_with_tests', 0)
-            coverage = stories_with_tests / total_stories
-        elif jira_service is not None:
-            try:
-                story_count = len(jira_service.get_stories_in_epic(epic_key))
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return story_count, coverage
-
-
-def _epic_to_feature_dict(epic_meta, chroma=None, jira_service=None):
-    """Convert a ChromaDB epic metadata dict into the feature dict shape the UI expects."""
-    epic_key = epic_meta.get("epic_key", "")
-    fallback_story_count = int(epic_meta.get("story_count", "0") or 0)
-    story_count, coverage = (fallback_story_count, 0.0)
-    if chroma is not None and epic_key:
-        story_count, coverage = _epic_coverage_stats(
-            chroma, epic_key, jira_service=jira_service, fallback_story_count=fallback_story_count
-        )
-
-    in_db = False
-    if chroma is not None and epic_key:
-        try:
-            in_db = len(chroma.get_stories_by_epic(epic_key)) > 0
-        except Exception:
-            in_db = False
-
-    return {
-        "key": epic_key,
-        "name": epic_meta.get("epic_name", ""),
-        "stories": story_count,
-        "coverage": coverage,
-        "status": epic_meta.get("status", "To Do"),
-        "last_updated": epic_meta.get("last_updated", ""),
-        "in_db": in_db,
-    }
-
-
 def _get_features_for_project(project_key):
     """Returns the list of features (epics) to show for the selected project.
 
@@ -182,7 +126,34 @@ def _get_features_for_project(project_key):
         stored_epics = chroma.get_epics_by_project(project_key)
         if stored_epics:
             print(f"Project {project_key}: found {len(stored_epics)} cached epic(s)/feature(s) in ChromaDB.")
-            features = [_epic_to_feature_dict(e, chroma=chroma, jira_service=jira_service) for e in stored_epics]
+            # One bulk ChromaDB query for all epics' story stats instead of
+            # 2 queries per epic (get_statistics_by_epic + get_stories_by_epic
+            # inside _epic_to_feature_dict) - avoids 2N local queries on
+            # projects with many cached epics.
+            epic_keys = [e.get("epic_key", "") for e in stored_epics if e.get("epic_key")]
+            stats_by_epic = chroma.get_epic_story_stats_by_project(epic_keys)
+
+            for epic_meta in stored_epics:
+                epic_key = epic_meta.get("epic_key", "")
+                fallback_story_count = int(epic_meta.get("story_count", "0") or 0)
+                stats = stats_by_epic.get(epic_key)
+                if stats and stats.get("total_stories"):
+                    story_count = stats["total_stories"]
+                    coverage = stats["stories_with_tests"] / story_count
+                    in_db = True
+                else:
+                    story_count = fallback_story_count
+                    coverage = 0.0
+                    in_db = False
+                features.append({
+                    "key": epic_key,
+                    "name": epic_meta.get("epic_name", ""),
+                    "stories": story_count,
+                    "coverage": coverage,
+                    "status": epic_meta.get("status", "To Do"),
+                    "last_updated": epic_meta.get("last_updated", ""),
+                    "in_db": in_db,
+                })
             for f in features:
                 print(f"  Epic/Feature {f['key']} ({f['name']}): {f['stories']} stories, "
                       f"{int(f['coverage'] * 100)}% coverage")
@@ -190,35 +161,42 @@ def _get_features_for_project(project_key):
             if jira_service is not None:
                 raw_epics = jira_service.get_epics_for_project(project_key)
                 print(f"Project {project_key}: fetched {len(raw_epics)} epic(s)/feature(s) live from Jira.")
+
+                epic_keys = [e.get('key', '') for e in raw_epics if e.get('key')]
+                # Batch (and, for many epics, parallel-chunk) story counts in
+                # a single pass instead of one Jira call per epic - this is
+                # the main fix for the "select project -> retrieve epics"
+                # slowness on projects with many epics.
+                story_counts = jira_service.get_story_counts_for_epics(project_key, epic_keys)
+
+                epics_to_store = []
                 for epic in raw_epics:
                     epic_key = epic.get('key', '')
                     fields = epic.get('fields', {}) or {}
                     epic_name = fields.get('summary', epic_key)
                     description = jira_service._extract_text_from_adf(fields.get('description', '')) or ''
                     status = (fields.get('status') or {}).get('name', 'To Do')
+                    story_count = story_counts.get(epic_key, 0)
 
-                    try:
-                        story_count = len(jira_service.get_stories_in_epic(epic_key))
-                    except Exception:
-                        story_count = 0
+                    # This is a first-time fetch for this project (no cached
+                    # epics existed yet), so no stories have been imported
+                    # into ChromaDB for any of these epics either - coverage
+                    # and in_db are always 0.0/False by definition here, no
+                    # need to query ChromaDB per epic to confirm that.
+                    coverage = 0.0
+                    in_db = False
 
-                    chroma.store_epic(
-                        epic_key=epic_key,
-                        epic_name=epic_name,
-                        description=description,
-                        status=status,
-                        project_key=project_key,
-                        story_count=story_count,
-                    )
-                    story_count, coverage = _epic_coverage_stats(
-                        chroma, epic_key, jira_service=jira_service, fallback_story_count=story_count
-                    )
                     print(f"  Epic/Feature {epic_key} ({epic_name}): {story_count} stories under it, "
                           f"{int(coverage * 100)}% coverage")
-                    try:
-                        in_db = len(chroma.get_stories_by_epic(epic_key)) > 0
-                    except Exception:
-                        in_db = False
+
+                    epics_to_store.append({
+                        "epic_key": epic_key,
+                        "epic_name": epic_name,
+                        "description": description,
+                        "status": status,
+                        "story_count": story_count,
+                        "project_key": project_key,
+                    })
                     features.append({
                         "key": epic_key,
                         "name": epic_name,
@@ -228,6 +206,11 @@ def _get_features_for_project(project_key):
                         "last_updated": datetime.now().isoformat(),
                         "in_db": in_db,
                     })
+
+                # Write all epics to ChromaDB in a single batched upsert
+                # (one embedding pass for the whole project) instead of one
+                # store_epic() call per epic.
+                chroma.store_epics_batch(epics_to_store, project_key=project_key)
     except Exception as e:
         print(f"Failed to load features for project {project_key}: {e}")
         features = []

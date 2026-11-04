@@ -785,6 +785,60 @@ class ChromaTestCaseStorage:
             print(f"Error getting all epics: {e}")
             return []
 
+    def store_epics_batch(self, epics: List[Dict], project_key: str = None) -> bool:
+        """Store multiple epics in a single upsert call.
+
+        Used when first importing a project's epics from Jira, where calling
+        store_epic() once per epic would trigger a separate embedding-
+        generation round trip per epic (N calls). This builds every epic's
+        metadata/document up front and writes them all in one batched
+        upsert, which embeds the whole batch in a single pass.
+
+        Each item in `epics` is expected to have keys: epic_key, epic_name,
+        description (optional), status (optional), story_count (optional).
+        """
+        if not epics:
+            return True
+        try:
+            ids, metadatas, documents = [], [], []
+            now = datetime.now().isoformat()
+            for epic in epics:
+                epic_key = epic.get("epic_key", "")
+                if not epic_key:
+                    continue
+                epic_name = epic.get("epic_name", epic_key)
+                description = epic.get("description", "") or ""
+                cleaned_desc = self._clean_text(description)
+                status = epic.get("status", "To Do")
+                story_count = epic.get("story_count")
+
+                metadata = {
+                    "epic_key": epic_key,
+                    "epic_name": epic_name,
+                    "description": cleaned_desc,
+                    "status": status,
+                    "story_count": str(story_count) if story_count is not None else "0",
+                    "test_case_count": "0",
+                    "created_date": now,
+                    "last_updated": now,
+                }
+                proj = epic.get("project_key", project_key)
+                if proj:
+                    metadata["project_key"] = proj
+
+                ids.append(f"epic_{epic_key}")
+                metadatas.append(metadata)
+                documents.append(f"{epic_name} {cleaned_desc}")
+
+            if not ids:
+                return True
+
+            self.epics.upsert(ids=ids, metadatas=metadatas, documents=documents)
+            return True
+        except Exception as e:
+            print(f"Error batch-storing epics: {e}")
+            return False
+
     def get_epics_by_project(self, project_key: str) -> List[Dict]:
         """Get all epics (features) stored for a specific project"""
         try:
@@ -1314,6 +1368,45 @@ class ChromaTestCaseStorage:
         except Exception as e:
             print(f"Error getting test cases by epic: {e}")
             return []
+
+    def get_epic_story_stats_by_project(self, epic_keys: List[str]) -> Dict[str, Dict]:
+        """Get story-count/coverage stats for many epics in a single query.
+
+        Used for the project -> features list screen, where computing stats
+        per epic via get_statistics_by_epic() would issue 2 ChromaDB `.get()`
+        calls per epic (N+1 local queries). This fetches every story for all
+        given epics in one `.get()` call (filtered by epic_key `$in`) and
+        groups the results in Python, so the whole project's feature list
+        costs exactly one ChromaDB query regardless of epic count.
+
+        Coverage here is derived from each story's own `test_case_count`
+        metadata field (already stored on the story), so it doesn't need to
+        separately query the test_cases collection at all.
+
+        Returns:
+            Dict mapping epic_key -> {'total_stories': int, 'stories_with_tests': int}
+            Epics with no stories are omitted (treat as total_stories=0).
+        """
+        stats_by_epic: Dict[str, Dict] = {}
+        if not epic_keys:
+            return stats_by_epic
+        try:
+            results = self.stories.get(
+                where={"epic_key": {"$in": epic_keys}},
+                include=['metadatas']
+            )
+            metadatas = results['metadatas'] if results and results.get('metadatas') else []
+            for metadata in metadatas:
+                epic_key = metadata.get('epic_key')
+                if not epic_key:
+                    continue
+                entry = stats_by_epic.setdefault(epic_key, {'total_stories': 0, 'stories_with_tests': 0})
+                entry['total_stories'] += 1
+                if int(metadata.get('test_case_count', 0) or 0) > 0:
+                    entry['stories_with_tests'] += 1
+        except Exception as e:
+            print(f"Error getting bulk epic story stats: {e}")
+        return stats_by_epic
 
     def get_statistics_by_epic(self, epic_key: str) -> Dict:
         """Get statistics for a specific epic"""
