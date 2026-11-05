@@ -5,14 +5,12 @@ Select Story -> Generate & Review), built to match the Figma mockups.
 NOTE: This screen currently uses static mock data only. Backend wiring
 (Jira + ChromaDB) will be connected in a later pass.
 """
-import time
+import re
 from contextlib import contextmanager
 from datetime import datetime
 import streamlit as st
 from config import Config
-from wizard_mock_data import (
-    MOCK_GENERATED_TESTS, MOCK_GENERATION_STEPS
-)
+from wizard_mock_data import MOCK_GENERATED_TESTS
 
 
 STEPS = ["Select project", "Select epic", "Select story", "Generate & review"]
@@ -304,6 +302,39 @@ def _get_features_for_project(project_key):
     return features
 
 
+_AC_CHECKBOX_RE = re.compile(r'^-\s*\[([ xX])\]\s*(.*)$')
+
+
+def _parse_ac_items(ac_text):
+    """Parse the acceptance-criteria markdown (produced by `_adf_to_markdown`,
+    which renders Jira's checklist field as nested "- [ ] text" lines) into a
+    list of {"text", "depth", "checked"} dicts the UI can render as an indented
+    checklist that looks the same as Jira's Acceptance Criteria panel.
+
+    Falls back to treating each non-empty line as a flat, unchecked item if the
+    text doesn't use the checkbox syntax (e.g. older cached plain-text data).
+    """
+    items = []
+    if not ac_text:
+        return items
+    for line in ac_text.split("\n"):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        depth = indent // 2
+        stripped = line.strip()
+        match = _AC_CHECKBOX_RE.match(stripped)
+        if match:
+            checked = match.group(1).lower() == "x"
+            text = match.group(2).strip()
+        else:
+            checked = False
+            text = stripped.strip("-• ").strip()
+        if text:
+            items.append({"text": text, "depth": depth, "checked": checked})
+    return items
+
+
 def _story_meta_to_ui_dict(story_meta, chroma=None):
     """Convert a ChromaDB story metadata dict into the shape the Select Story UI expects."""
     story_key = story_meta.get("story_key", "")
@@ -314,9 +345,8 @@ def _story_meta_to_ui_dict(story_meta, chroma=None):
         except Exception:
             pass
     ac_text = story_meta.get("acceptance_criteria", "") or ""
-    ac_list = [line.strip("-• ").strip() for line in ac_text.split("\n") if line.strip()] or (
-        [ac_text] if ac_text else []
-    )
+    ac_items = _parse_ac_items(ac_text)
+    ac_list = [item["text"] for item in ac_items]
     return {
         "id": story_meta.get("story_key", ""),
         "title": story_meta.get("title", ""),
@@ -324,6 +354,7 @@ def _story_meta_to_ui_dict(story_meta, chroma=None):
         "in_db": True,
         "tests": test_count,
         "ac": ac_list,
+        "ac_items": ac_items,
         "description": story_meta.get("description", ""),
         "priority": story_meta.get("priority", ""),
         "assignee": story_meta.get("assignee", ""),
@@ -346,7 +377,7 @@ def _extract_acceptance_criteria_field(jira_service, fields):
         if not value:
             continue
         if isinstance(value, dict):
-            parsed = jira_service._extract_text_from_adf(value)
+            parsed = jira_service._adf_to_markdown(value)
             if parsed and len(parsed.strip()) > 5:
                 return parsed
         elif isinstance(value, str) and len(value.strip()) > 5:
@@ -368,11 +399,19 @@ def _split_description_and_ac(full_text):
     AC_HEADINGS = {"acceptance criteria", "acceptance criteria:"}
     END_HEADINGS = {"out of scope", "out of scope:", "reason for block", "reason for block:"}
 
+    def _normalize_heading(line):
+        # Strip markdown heading/bold markup (e.g. "### Acceptance Criteria",
+        # "**Acceptance Criteria**") so heading detection still works on the
+        # markdown-formatted text produced by `_adf_to_markdown`.
+        s = line.strip().lstrip('#').strip()
+        s = s.strip('*').strip()
+        return s.lower()
+
     desc_lines, ac_lines = [], []
     section = "description"
     for line in full_text.split("\n"):
         stripped = line.strip()
-        lower = stripped.lower()
+        lower = _normalize_heading(stripped)
         if lower in AC_HEADINGS:
             section = "ac"
             continue
@@ -384,8 +423,19 @@ def _split_description_and_ac(full_text):
         elif section == "ac":
             ac_lines.append(line)
 
-    description = "\n".join(l for l in desc_lines if l.strip()).strip()
-    acceptance_criteria = "\n".join(l for l in ac_lines if l.strip()).strip()
+    # Preserve interior blank lines (they separate Markdown paragraphs / are
+    # part of fenced code blocks produced by `_adf_to_markdown`) - only trim
+    # leading/trailing blank lines from each section.
+    def _trim_blank_edges(lines):
+        start, end = 0, len(lines)
+        while start < end and not lines[start].strip():
+            start += 1
+        while end > start and not lines[end - 1].strip():
+            end -= 1
+        return lines[start:end]
+
+    description = "\n".join(_trim_blank_edges(desc_lines))
+    acceptance_criteria = "\n".join(_trim_blank_edges(ac_lines))
     return description, acceptance_criteria
 
 
@@ -538,7 +588,7 @@ def _get_stories_for_feature(project_key, feature_key):
                     story_key = issue.get('key', '')
                     fields = issue.get('fields', {}) or {}
                     summary = fields.get('summary', story_key)
-                    raw_description = jira_service._extract_text_from_adf(fields.get('description', ''))
+                    raw_description = jira_service._adf_to_markdown(fields.get('description', ''))
                     description, acceptance_criteria = _split_description_and_ac(raw_description)
                     if not acceptance_criteria:
                         acceptance_criteria = _extract_acceptance_criteria_field(jira_service, fields)
@@ -562,7 +612,8 @@ def _get_stories_for_feature(project_key, feature_key):
                         issue_type=issue_type,
                         labels=labels,
                     )
-                    ac_list = [l.strip("-\u2022 ").strip() for l in acceptance_criteria.split("\n") if l.strip()]
+                    ac_items = _parse_ac_items(acceptance_criteria)
+                    ac_list = [item["text"] for item in ac_items]
                     linked_tests = _fetch_and_store_existing_tests_for_story(
                         chroma, xray_client, story_key, feature_key, project_key
                     )
@@ -573,6 +624,7 @@ def _get_stories_for_feature(project_key, feature_key):
                         "in_db": True,
                         "tests": linked_tests,
                         "ac": ac_list,
+                        "ac_items": ac_items,
                         "description": description,
                         "priority": priority,
                         "assignee": assignee,
@@ -658,6 +710,8 @@ def _inject_css():
         text-align:left !important; justify-content:flex-start !important; width:100%;
     }
     .wiz-divider { border-top:1px solid #e2e8f0; margin:14px 0; }
+    .wiz-ac-item { font-size:13px; color:#172b4d; line-height:1.6; display:flex; align-items:flex-start; gap:6px; }
+    .wiz-ac-box { font-size:14px; line-height:1.6; }
     .wiz-selected-bar { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 16px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; }
     .wiz-bottom-bar {
         display:flex; justify-content:space-between; align-items:center;
@@ -820,10 +874,7 @@ def display_test_case_generator_wizard():
         elif step == 2:
             _render_select_story()
         else:
-            if st.session_state.wiz_substep == 'generating':
-                _render_generation_progress()
-            else:
-                _render_review_test_cases()
+            _render_review_test_cases()
 
         # The "Check & generate" button on the story-selection screen only sets
         # st.session_state.wiz_dialog - the actual dialog must be rendered here,
@@ -1255,9 +1306,18 @@ def _render_select_story():
 
                 st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
                 st.markdown('<div class="wiz-section-heading">ACCEPTANCE CRITERIA</div>', unsafe_allow_html=True)
-                if story['ac']:
-                    for ac in story['ac']:
-                        st.markdown(f"- {ac}")
+                ac_items = story.get('ac_items') or [{"text": t, "depth": 0, "checked": False} for t in story.get('ac', [])]
+                if ac_items:
+                    rows = []
+                    for item in ac_items:
+                        indent_px = item.get("depth", 0) * 22
+                        box = "&#9745;" if item.get("checked") else "&#9744;"
+                        text = item.get("text", "")
+                        rows.append(
+                            f'<div class="wiz-ac-item" style="margin-left:{indent_px}px;">'
+                            f'<span class="wiz-ac-box">{box}</span> {text}</div>'
+                        )
+                    st.markdown("".join(rows), unsafe_allow_html=True)
                 else:
                     st.caption("No acceptance criteria available.")
 
@@ -1267,6 +1327,28 @@ def _render_select_story():
                 st.caption("Database - synced" if story['in_db'] else "Not yet imported")
         else:
             st.caption("Select a story on the left to preview its details here.")
+
+
+def _run_generation_with_overlay(proj, feat, story):
+    """Runs AI test case generation synchronously behind a full-page spinner
+    overlay, then lands directly on the review screen.
+
+    Replaces the old step-by-step animated "generating" progress screen with
+    a single simple page-spinner loading state.
+    """
+    with _page_loading_overlay("Generating your test cases... this usually takes less than a minute."):
+        try:
+            tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=None)
+            st.session_state.wiz_tests = tests
+            st.session_state.wiz_tests_story = story['id']
+            st.session_state.wiz_gen_error = None
+        except Exception as e:
+            import traceback
+            print(f"[WIZ-GEN] Generation FAILED: {e}")
+            traceback.print_exc()
+            st.session_state.wiz_gen_error = str(e)
+    st.session_state.wiz_step = 3
+    st.session_state.wiz_substep = 'review'
 
 
 def _current_story():
@@ -1299,10 +1381,7 @@ def _dialog_fetch_from_jira():
     with c2:
         if st.button("Get latest updates & Generate", type="primary", use_container_width=True, key="dlg_fetch_go"):
             st.session_state.wiz_dialog = None
-            st.session_state.wiz_step = 3
-            st.session_state.wiz_substep = 'generating'
-            st.session_state.wiz_gen_started = False
-            st.session_state.wiz_gen_transition = True
+            _run_generation_with_overlay(proj, feat, story)
             st.rerun()
 
 
@@ -1326,10 +1405,7 @@ def _dialog_story_available():
     with c2:
         if st.button("Generate Test Cases", type="primary", use_container_width=True, key="dlg_avail_go"):
             st.session_state.wiz_dialog = None
-            st.session_state.wiz_step = 3
-            st.session_state.wiz_substep = 'generating'
-            st.session_state.wiz_gen_started = False
-            st.session_state.wiz_gen_transition = True
+            _run_generation_with_overlay(proj, feat, story)
             st.rerun()
 
 
@@ -1360,10 +1436,7 @@ def _dialog_tests_exist():
     with c3:
         if st.button("Override & Regenerate", type="primary", use_container_width=True, key="dlg_exist_override"):
             st.session_state.wiz_dialog = None
-            st.session_state.wiz_step = 3
-            st.session_state.wiz_substep = 'generating'
-            st.session_state.wiz_gen_started = False
-            st.session_state.wiz_gen_transition = True
+            _run_generation_with_overlay(proj, feat, story)
             st.rerun()
 
 
@@ -1449,110 +1522,6 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=None):
             "expected": "\n".join(expected_lines),
         })
     return tests
-
-
-def _render_generation_progress():
-    proj, feat, story = _current_story()
-
-    # Show a brief full-page loading overlay right after the user clicks
-    # "Generate"/"Override & Regenerate" in a dialog, so the transition from
-    # that click to this progress page doesn't feel abrupt/blank.
-    if st.session_state.get('wiz_gen_transition'):
-        st.session_state.wiz_gen_transition = False
-        with _page_loading_overlay("Starting test case generation..."):
-            time.sleep(1.2)
-
-    top_left, top_right = st.columns([5, 1])
-    with top_left:
-        st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
-        st.markdown('<div class="wiz-title">Turning requirements into coverage</div>', unsafe_allow_html=True)
-        st.markdown('<div class="wiz-subtitle">AI is creating test cases using your selected story and related epic context.</div>', unsafe_allow_html=True)
-    with top_right:
-        st.markdown('<div style="text-align:right;color:#2f6fed;font-weight:700;margin-top:8px;">Generating</div>', unsafe_allow_html=True)
-
-    _render_stepper(3)
-    _selector_pill_row()
-
-    main_col, side_col = st.columns([2, 1])
-
-    with main_col:
-        with st.container(border=True):
-            title_col, pct_col = st.columns([3, 1])
-            with title_col:
-                st.markdown('**Generating your test cases**')
-                st.caption("This usually takes less than a minute.")
-            pct_slot = pct_col.empty()
-            progress_slot = st.empty()
-            steps_slot = st.empty()
-            elapsed_slot = st.empty()
-
-            n = len(MOCK_GENERATION_STEPS)
-            active_idx = st.session_state.get('wiz_gen_active_idx', 0) if st.session_state.get('wiz_gen_started') else 0
-
-            def render_state(active_idx, pct, elapsed):
-                pct_slot.markdown(f'<div class="wiz-gen-pct">{pct}%</div>', unsafe_allow_html=True)
-                progress_slot.progress(pct / 100)
-                rows = []
-                for i, gs in enumerate(MOCK_GENERATION_STEPS):
-                    if i < active_idx:
-                        icon, cls, timelabel = "&#10003;", "icon-done", f"{(i + 1) * 2}s"
-                    elif i == active_idx:
-                        icon, cls, timelabel = "&#8635;", "icon-active", "In progress"
-                    else:
-                        icon, cls, timelabel = str(i + 1), "icon-pending", "Pending"
-                    rows.append(
-                        f'<div class="wiz-gen-step"><div><span class="wiz-gen-icon {cls}">{icon}</span>'
-                        f'<span class="wiz-gen-step-name">{gs["name"]}</span><br>'
-                        f'<span class="wiz-gen-step-detail" style="margin-left:26px;">{gs["detail"]}</span></div>'
-                        f'<div class="wiz-meta">{timelabel}</div></div>'
-                    )
-                steps_slot.markdown("".join(rows), unsafe_allow_html=True)
-                elapsed_slot.markdown(f'<div class="wiz-bottom-bar"><span class="wiz-meta">Elapsed {elapsed} seconds</span></div>', unsafe_allow_html=True)
-
-            if not st.session_state.get('wiz_gen_started'):
-                st.session_state.wiz_gen_started = True
-                for i in range(n - 1):
-                    pct = int(((i + 1) / n) * 100)
-                    render_state(i, pct, (i + 1) * 2)
-                    time.sleep(0.4)
-                render_state(n - 1, 95, n * 2)
-
-                try:
-                    print(f"[WIZ-GEN] 'Check & generate' flow reached generation step, letting AI decide test case count based on the story...")
-                    tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=None)
-                    st.session_state.wiz_tests = tests
-                    st.session_state.wiz_tests_story = story['id']
-                    st.session_state.wiz_gen_error = None
-                    print(f"[WIZ-GEN] Generation succeeded with {len(tests)} test case(s).")
-                except Exception as e:
-                    import traceback
-                    print(f"[WIZ-GEN] Generation FAILED: {e}")
-                    traceback.print_exc()
-                    st.session_state.wiz_gen_error = str(e)
-
-                render_state(n - 1, 100, n * 2)
-                st.session_state.wiz_substep = 'review'
-                st.rerun()
-            else:
-                render_state(n - 1, 100, n * 2)
-
-            st.button("Cancel generation", key="wiz_cancel_generation")
-
-    with side_col:
-        st.markdown(
-            f'<div class="wiz-side-card"><b>Grounded in your requirements</b><br><br>'
-            f'<div class="wiz-meta">{story["id"]}</div>{story["title"]} &#10003;<br><br>'
-            f'<div class="wiz-meta">{len(story["ac"])} acceptance criteria</div>Loaded from your database &#10003;<br><br>'
-            f'<div class="wiz-meta">{max(feat["stories"] - 1, 0)} related stories</div>Within {feat["name"]} &#10003;'
-            f'</div>', unsafe_allow_html=True
-        )
-        st.markdown(
-            '<div class="wiz-side-card"><b>Live activity</b> <span style="color:#16a34a;">Live</span><br><br>'
-            '<div class="wiz-activity-line"><span class="wiz-activity-time">10:41:02</span>Requirements retrieved successfully</div>'
-            '<div class="wiz-activity-line"><span class="wiz-activity-time">10:41:09</span>Related story context assembled</div>'
-            '<div class="wiz-activity-line"><span class="wiz-activity-time">10:41:14</span>Generating discount validation scenarios...</div>'
-            '</div>', unsafe_allow_html=True
-        )
 
 
 def _tc_steps_list(tc):
@@ -1907,9 +1876,7 @@ def _render_review_test_cases():
                 st.rerun()
         with regen_col:
             if st.button("Regenerate", use_container_width=True, key="wiz_review_regen"):
-                st.session_state.wiz_substep = 'generating'
-                st.session_state.wiz_gen_started = False
-                st.session_state.wiz_gen_transition = True
+                _run_generation_with_overlay(proj, feat, story)
                 st.rerun()
         with export_col:
             try:
@@ -1930,9 +1897,13 @@ def _render_review_test_cases():
         with save_col:
             if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_review_save",
                           disabled=len(approved_tests) == 0):
-                _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
-                _record_generation_history(story, approved_tests)
-                st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
+                try:
+                    with _page_loading_overlay("Saving your test cases..."):
+                        _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
+                        _record_generation_history(story, approved_tests)
+                    st.success(f"Saved {len(approved_tests)} test case(s) for {story['id']} to ChromaDB.")
+                except Exception as e:
+                    st.error(f"Failed to save test case(s): {e}")
         with jira_col:
             if st.button("Push to Jira", use_container_width=True, key="wiz_review_push_jira",
                           disabled=len(approved_tests) == 0):
@@ -2023,10 +1994,7 @@ def _render_test_case_library():
         with regen_col:
             if st.button("Override & Regenerate", type="primary", use_container_width=True, key="lib_regen"):
                 st.session_state.wiz_view = 'wizard'
-                st.session_state.wiz_step = 3
-                st.session_state.wiz_substep = 'generating'
-                st.session_state.wiz_gen_started = False
-                st.session_state.wiz_gen_transition = True
+                _run_generation_with_overlay(proj, feat, story)
                 st.rerun()
 
     with st.container(border=True):

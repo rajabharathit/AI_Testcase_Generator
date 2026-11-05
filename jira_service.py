@@ -392,6 +392,144 @@ class JiraService:
         flush()
         return '\n'.join(line for line in lines if line)
 
+    def _adf_to_markdown(self, adf_content) -> str:
+        """Convert Atlassian Document Format (ADF) into Markdown that mirrors
+        how Jira actually renders the field (paragraph spacing, bullet/number
+        list markers, checklists, links, bold/italic/code, headings), so the
+        UI can render it with `st.markdown` and it looks the same as Jira.
+        """
+        if not adf_content:
+            return ''
+
+        if isinstance(adf_content, str):
+            return adf_content
+
+        if not isinstance(adf_content, dict):
+            return str(adf_content)
+
+        def render_text(node):
+            text = node.get('text', '')
+            marks = node.get('marks', []) or []
+            link_href = None
+            for mark in marks:
+                mtype = mark.get('type')
+                if mtype == 'link':
+                    link_href = (mark.get('attrs') or {}).get('href')
+            for mark in marks:
+                mtype = mark.get('type')
+                if mtype == 'strong':
+                    text = f'**{text}**'
+                elif mtype == 'em':
+                    text = f'*{text}*'
+                elif mtype == 'code':
+                    text = f'`{text}`'
+                elif mtype == 'strike':
+                    text = f'~~{text}~~'
+            if link_href:
+                text = f'[{text}]({link_href})'
+            return text
+
+        def render_inline(nodes):
+            parts = []
+            for node in nodes or []:
+                ntype = node.get('type')
+                if ntype == 'text':
+                    parts.append(render_text(node))
+                elif ntype == 'hardBreak':
+                    parts.append('  \n')
+                elif ntype == 'emoji':
+                    parts.append((node.get('attrs') or {}).get('text', ''))
+                elif ntype == 'mention':
+                    parts.append('@' + (node.get('attrs') or {}).get('text', ''))
+                elif ntype == 'inlineCard':
+                    url = (node.get('attrs') or {}).get('url', '')
+                    parts.append(f'[{url}]({url})' if url else '')
+                elif 'content' in node:
+                    parts.append(render_inline(node.get('content', [])))
+            return ''.join(parts)
+
+        def render_list(node, ordered, depth):
+            lines = []
+            for idx, item in enumerate(node.get('content', []) or [], 1):
+                item_parts = []
+                nested_lines = []
+                for child in item.get('content', []) or []:
+                    ctype = child.get('type')
+                    if ctype == 'paragraph':
+                        item_parts.append(render_inline(child.get('content', [])))
+                    elif ctype in ('bulletList', 'orderedList'):
+                        nested_lines.append(render_list(child, ctype == 'orderedList', depth + 1))
+                    elif ctype == 'taskList':
+                        nested_lines.append(render_task_list(child, depth + 1))
+                    else:
+                        item_parts.append(render_inline(child.get('content', [])))
+                prefix = '  ' * depth + (f'{idx}. ' if ordered else '- ')
+                text = ' '.join(p for p in item_parts if p)
+                lines.append(f'{prefix}{text}')
+                lines.extend(nested_lines)
+            return '\n'.join(lines)
+
+        def render_task_list(node, depth):
+            """Render a Jira "checklist" (ADF taskList/taskItem nodes) as nested
+            Markdown checkbox items ("- [ ] text" / "- [x] text")."""
+            lines = []
+            for item in node.get('content', []) or []:
+                if item.get('type') != 'taskItem':
+                    continue
+                checked = (item.get('attrs') or {}).get('state') == 'DONE'
+                inline_nodes = []
+                nested_lines = []
+                for child in item.get('content', []) or []:
+                    ctype = child.get('type')
+                    if ctype == 'taskList':
+                        nested_lines.append(render_task_list(child, depth + 1))
+                    elif ctype in ('bulletList', 'orderedList'):
+                        nested_lines.append(render_list(child, ctype == 'orderedList', depth + 1))
+                    else:
+                        # taskItem content is a flat run of inline nodes
+                        # (text, hardBreak, etc.), not wrapped in a paragraph.
+                        inline_nodes.append(child)
+                text = render_inline(inline_nodes)
+                box = '[x]' if checked else '[ ]'
+                prefix = '  ' * depth + f'- {box} '
+                lines.append(f'{prefix}{text}')
+                lines.extend(nested_lines)
+            return '\n'.join(lines)
+
+        def render_block(node):
+            ntype = node.get('type')
+            if ntype == 'paragraph':
+                return render_inline(node.get('content', []))
+            if ntype == 'heading':
+                level = (node.get('attrs') or {}).get('level', 1)
+                return ('#' * min(level, 6)) + ' ' + render_inline(node.get('content', []))
+            if ntype in ('bulletList', 'orderedList'):
+                return render_list(node, ntype == 'orderedList', 0)
+            if ntype == 'taskList':
+                return render_task_list(node, 0)
+            if ntype == 'codeBlock':
+                code_text = render_inline(node.get('content', []))
+                return f'```\n{code_text}\n```'
+            if ntype == 'blockquote':
+                inner = '\n'.join(render_block(c) for c in node.get('content', []) or [])
+                return '\n'.join(f'> {line}' for line in inner.split('\n'))
+            if ntype == 'rule':
+                return '---'
+            if ntype == 'mediaGroup' or ntype == 'mediaSingle':
+                return ''
+            if 'content' in node:
+                return '\n\n'.join(
+                    b for b in (render_block(c) for c in node.get('content', [])) if b is not None
+                )
+            return ''
+
+        blocks = []
+        for node in adf_content.get('content', []) or []:
+            block_text = render_block(node)
+            blocks.append(block_text if block_text is not None else '')
+
+        return '\n\n'.join(b for b in blocks if b != '')
+
     def _calculate_ai_similarity(self, current_story_content: str, candidate_stories: List[Dict], max_results: int) -> List[Dict]:
         """Calculate semantic similarity using Azure OpenAI embeddings"""
         try:

@@ -2,12 +2,43 @@
 AI Test Case Generator using Azure OpenAI and ChromaDB
 """
 import os
+import re
 import json
 from typing import List, Dict, Optional
 from openai import AzureOpenAI
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# When a feature has more than this many stories, full-context mode switches
+# to the hybrid strategy (lightweight titles for every story + full detail
+# for only the top-K most similar ones) to avoid oversized prompts/truncation.
+HYBRID_STORY_THRESHOLD = 12
+# Number of most-similar stories that get full detail (description, AC,
+# test cases, steps) in hybrid mode.
+HYBRID_TOP_K = 5
+
+_WORD_RE = re.compile(r"[a-zA-Z0-9]+")
+
+
+def _tokenize(text: str) -> set:
+    """Lowercase word-set tokenizer used for simple keyword-overlap similarity."""
+    if not text:
+        return set()
+    return set(_WORD_RE.findall(text.lower()))
+
+
+def _story_similarity(new_story: Dict, other_story: Dict) -> float:
+    """Lightweight similarity score (Jaccard overlap on title+description words)
+    between the new story and a candidate story. No embeddings/AI calls needed -
+    just enough signal to rank which stories are most relevant for full detail."""
+    new_tokens = _tokenize(new_story.get('title', '')) | _tokenize(new_story.get('description', ''))
+    other_tokens = _tokenize(other_story.get('title', '')) | _tokenize(other_story.get('description', ''))
+    if not new_tokens or not other_tokens:
+        return 0.0
+    intersection = len(new_tokens & other_tokens)
+    union = len(new_tokens | other_tokens)
+    return intersection / union if union else 0.0
 
 
 class AITestGenerator:
@@ -345,35 +376,76 @@ Acceptance Criteria:
         # so larger requests aren't truncated (roughly ~500 tokens per test
         # case, with a floor of 4000 for small/AI-decided requests).
         max_tokens = max(4000, (num_test_cases or 8) * 500)
-        try:
-            response = self.client.chat.completions.create(
-                model=self.deployment,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=0.1,
-                max_completion_tokens=max_tokens,
-                response_format={"type": "json_object"}
-            )
-            
-            # Parse response
-            content = response.choices[0].message.content
-            result = json.loads(content)
-            
-            return {
-                'success': True,
-                'test_cases': result.get('test_cases', []),
-                'model': self.deployment,
-                'total_tokens': response.usage.total_tokens
-            }
-            
-        except Exception as e:
-            return {
-                'success': False,
-                'error': str(e),
-                'test_cases': []
-            }
+        # Hard cap to avoid runaway requests; retry with a bigger budget if the
+        # model's response gets cut off mid-JSON (finish_reason == 'length' or
+        # a JSON parse error), instead of failing outright.
+        max_tokens_cap = 16000
+        attempt_tokens = max_tokens
+        last_error = None
+
+        for attempt in range(2):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.deployment,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt}
+                    ],
+                    temperature=0.1,
+                    max_completion_tokens=attempt_tokens,
+                    response_format={"type": "json_object"}
+                )
+
+                choice = response.choices[0]
+                content = choice.message.content
+                finish_reason = getattr(choice, 'finish_reason', None)
+
+                if finish_reason == 'length':
+                    # Response was truncated before completing the JSON; retry
+                    # once with a larger token budget instead of failing.
+                    last_error = "Response was truncated (ran out of tokens) before completing"
+                    if attempt == 0 and attempt_tokens < max_tokens_cap:
+                        attempt_tokens = min(attempt_tokens * 2, max_tokens_cap)
+                        continue
+                    return {
+                        'success': False,
+                        'error': f"{last_error}. Try generating fewer test cases at a time.",
+                        'test_cases': []
+                    }
+
+                result = json.loads(content)
+
+                return {
+                    'success': True,
+                    'test_cases': result.get('test_cases', []),
+                    'model': self.deployment,
+                    'total_tokens': response.usage.total_tokens
+                }
+
+            except json.JSONDecodeError as e:
+                last_error = str(e)
+                if attempt == 0 and attempt_tokens < max_tokens_cap:
+                    # Likely truncated mid-JSON even though finish_reason wasn't
+                    # reported as 'length'; retry once with more tokens.
+                    attempt_tokens = min(attempt_tokens * 2, max_tokens_cap)
+                    continue
+                return {
+                    'success': False,
+                    'error': f"Could not parse AI response as JSON (it may have been truncated): {last_error}",
+                    'test_cases': []
+                }
+            except Exception as e:
+                return {
+                    'success': False,
+                    'error': str(e),
+                    'test_cases': []
+                }
+
+        return {
+            'success': False,
+            'error': last_error or 'Unknown error generating test cases',
+            'test_cases': []
+        }
     
     def _build_system_prompt(self) -> str:
         """Build the system prompt for the AI"""
@@ -470,12 +542,42 @@ Acceptance Criteria:
         if similar_stories and similar_test_cases:
             prompt += "\nSIMILAR STORIES (for reference):\n"
             prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-            
-            # When use_full_context is True (Feature-scoped generation), include every
-            # story, every test case, every step, and the full description. Otherwise,
-            # cap to top 3 stories / 2 test cases per story / first 3 steps to keep the
-            # prompt small.
-            stories_to_use = similar_stories if use_full_context else similar_stories[:3]
+
+            # When use_full_context is True (Feature-scoped generation), normally
+            # include every story, every test case, every step, and the full
+            # description. But if the feature is large enough that this would risk
+            # an oversized prompt/truncation, switch to a hybrid strategy instead:
+            # a lightweight title-only list of every story (so the AI stays aware
+            # of the whole feature) plus full detail for only the top-K stories
+            # most similar to the new story. Small/medium features are unaffected.
+            use_hybrid = use_full_context and len(similar_stories) > HYBRID_STORY_THRESHOLD
+
+            if use_hybrid:
+                prompt += "All stories in this feature (for awareness, titles only):\n"
+                for story in similar_stories:
+                    prompt += f"- {story.get('story_key', 'N/A')}: {story.get('title', 'N/A')}\n"
+                prompt += "\n"
+
+                ranked = sorted(
+                    similar_stories,
+                    key=lambda s: _story_similarity(new_story, s),
+                    reverse=True,
+                )
+                stories_to_use = ranked[:HYBRID_TOP_K]
+                prompt += (
+                    f"Full detail below is shown only for the {len(stories_to_use)} "
+                    "stories most similar to the NEW STORY:\n"
+                )
+                print(
+                    f"[WIZ-GEN] Hybrid context active ({len(similar_stories)} stories > "
+                    f"{HYBRID_STORY_THRESHOLD} threshold): titles-only for all, full detail for "
+                    f"top {len(stories_to_use)}: {[s.get('story_key') for s in stories_to_use]}"
+                )
+            else:
+                # Default (small/medium features or non-full-context calls): cap to
+                # top 3 stories / 2 test cases per story / first 3 steps to keep the
+                # prompt small.
+                stories_to_use = similar_stories if use_full_context else similar_stories[:3]
 
             for idx, story in enumerate(stories_to_use, 1):
                 story_key = story.get('story_key', 'N/A')
