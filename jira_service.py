@@ -1138,6 +1138,65 @@ class JiraService:
         except Exception as e:
             raise Exception(f"Failed to create test execution: {str(e)}")
 
+    def create_sub_test_execution(self, project_key: str, story_key: str,
+                                 summary: str) -> Dict:
+        """
+        Create a "Sub Test Execution" issue as a subtask of the given story.
+
+        Args:
+            project_key: Project key (e.g., 'AGRDIG')
+            story_key: Parent story key this sub-task belongs to
+            summary: Sub Test Execution title (e.g. "QA - <story title>")
+
+        Returns:
+            Created issue data
+        """
+        endpoint = "/rest/api/3/issue"
+
+        payload = {
+            "fields": {
+                "project": {
+                    "key": project_key
+                },
+                "parent": {
+                    "key": story_key
+                },
+                "summary": summary,
+                "issuetype": {
+                    "name": "Sub Test Execution"
+                }
+            }
+        }
+
+        try:
+            return self._make_request("POST", endpoint, data=payload)
+        except Exception as e:
+            raise Exception(f"Failed to create Sub Test Execution: {str(e)}")
+
+    def get_sub_test_execution_key(self, story_key: str) -> Optional[str]:
+        """
+        Find the "Sub Test Execution" subtask already linked to a story, if any
+        (created by a previous push from this tool).
+
+        Args:
+            story_key: Story key to look under
+
+        Returns:
+            The sub test execution's issue key, or None if the story has no
+            such subtask (or lookup fails).
+        """
+        try:
+            issue = self.get_issue(story_key, fields=['subtasks'])
+            subtasks = issue.get('fields', {}).get('subtasks', []) or []
+            for subtask in subtasks:
+                issuetype_name = (subtask.get('fields', {}).get('issuetype', {}) or {}).get('name', '')
+                if issuetype_name == 'Sub Test Execution':
+                    return subtask.get('key')
+            return None
+        except Exception as e:
+            print(f"Warning: Failed to look up Sub Test Execution for {story_key}: {str(e)}")
+            return None
+
     def link_issue(self, issue_key: str, linked_issue_key: str,
                   link_type: str = "Test") -> bool:
         """

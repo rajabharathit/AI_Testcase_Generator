@@ -1608,7 +1608,9 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
         raise
 
 
-def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", existing_test_keys=None):
+def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add",
+                                  existing_test_keys=None, create_execution=False,
+                                  existing_sub_exec_key=None):
     """Create/update Jira Test issue(s) (with Xray steps) for the approved
     test cases and link them to the story.
 
@@ -1617,12 +1619,23 @@ def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", 
               already linked to the story (see dialog text for definitions).
         existing_test_keys: list of Jira Test issue keys currently linked to
               the story (only needed/used for "override" and "unlink").
+        create_execution: if True (and existing_sub_exec_key is None), also
+              create a new "Sub Test Execution" subtask containing the test(s)
+              created/updated by this push. Ignored if existing_sub_exec_key
+              is given - an existing one is reused/updated instead.
+        existing_sub_exec_key: key of a "Sub Test Execution" subtask already
+              linked to the story (from a previous push). When given, that
+              subtask is kept up to date instead of asking the user/creating
+              a new one: overridden tests stay in it, newly created tests are
+              added to it, and tests removed from the story ("unlink") are
+              also removed from it.
 
-    Returns {'created': [...], 'updated': [...], 'failed': [...]}.
+    Returns {'created': [...], 'updated': [...], 'failed': [...],
+             'test_execution_key': str or None}.
     """
     xray_client = _get_xray_client()
     if xray_client is None:
-        return {'created': [], 'updated': [], 'failed': [(tc.get('title', ''), 'Xray client not available. Check Xray credentials.') for tc in approved_tests]}
+        return {'created': [], 'updated': [], 'failed': [(tc.get('title', ''), 'Xray client not available. Check Xray credentials.') for tc in approved_tests], 'test_execution_key': None}
 
     existing_test_keys = existing_test_keys or []
     created = []
@@ -1635,6 +1648,8 @@ def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", 
         jira_service = JiraService()
         for test_key in existing_test_keys:
             jira_service.unlink_issue(test_key, story['id'], link_type="Test")
+        if existing_sub_exec_key:
+            xray_client.remove_tests_from_execution(existing_sub_exec_key, existing_test_keys)
 
     if mode == "override" and existing_test_keys:
         jira_service = JiraService()
@@ -1664,7 +1679,15 @@ def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", 
             except Exception as e:
                 print(f"[WIZ-JIRA] Failed to push test case '{tc.get('title', '')}' to Jira: {e}")
                 failed.append((tc.get('title', ''), str(e)))
-        return {'created': created, 'updated': updated, 'failed': failed}
+        # Overridden (updated) tests keep the same key, so they're already
+        # members of the existing Sub Test Execution if they were before.
+        # Only the newly created extra ones (if more new tests than old) need
+        # to be added to it.
+        test_execution_key = _sync_test_execution(
+            xray_client, proj, story, new_test_keys=created,
+            create_execution=create_execution, existing_sub_exec_key=existing_sub_exec_key,
+        )
+        return {'created': created, 'updated': updated, 'failed': failed, 'test_execution_key': test_execution_key}
 
     for tc in approved_tests:
         try:
@@ -1680,24 +1703,93 @@ def _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add", 
         except Exception as e:
             print(f"[WIZ-JIRA] Failed to push test case '{tc.get('title', '')}' to Jira: {e}")
             failed.append((tc.get('title', ''), str(e)))
-    return {'created': created, 'updated': updated, 'failed': failed}
+
+    test_execution_key = _sync_test_execution(
+        xray_client, proj, story, new_test_keys=created,
+        create_execution=create_execution, existing_sub_exec_key=existing_sub_exec_key,
+    )
+    return {'created': created, 'updated': updated, 'failed': failed, 'test_execution_key': test_execution_key}
+
+
+def _sync_test_execution(xray_client, proj, story, new_test_keys, create_execution, existing_sub_exec_key=None):
+    """Keep the story's "Sub Test Execution" subtask in sync with newly
+    created test keys from this push.
+
+    - If existing_sub_exec_key is given, the newly created tests are added to
+      it (updated/kept tests already belong to it since they reuse the same
+      key) and that same key is returned.
+    - Otherwise, if create_execution is True and there is at least one new
+      test key, a brand-new "Sub Test Execution" subtask (named
+      "QA - <story title>") is created containing them.
+
+    Returns the sub test execution key, or None if neither applies/it fails.
+    """
+    if existing_sub_exec_key:
+        if new_test_keys:
+            xray_client.add_tests_to_execution(existing_sub_exec_key, new_test_keys)
+        return existing_sub_exec_key
+
+    if not create_execution or not new_test_keys:
+        return None
+    try:
+        result = xray_client.create_sub_test_execution_in_jira(
+            project_key=proj.get('key'),
+            story_key=story['id'],
+            test_keys=new_test_keys,
+            summary=f"QA - {story.get('title', story['id'])}",
+        )
+        return result.get('key')
+    except Exception as e:
+        print(f"[WIZ-JIRA] Failed to create Sub Test Execution for story '{story['id']}': {e}")
+        return None
 
 
 @st.dialog("Push test cases to Jira")
 def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
     xray_client = _get_xray_client()
     existing_test_keys = []
+    existing_sub_exec_key = None
     if xray_client is not None:
         try:
             existing_test_keys = xray_client.get_tests_for_story(story['id'])
         except Exception:
             existing_test_keys = []
+        try:
+            from jira_service import JiraService
+            existing_sub_exec_key = JiraService().get_sub_test_execution_key(story['id'])
+        except Exception:
+            existing_sub_exec_key = None
+
+    # Only ask about creating a sub test execution task when the story does
+    # not already have one. If it already has one, it's always kept in sync
+    # (no extra question needed).
+    create_execution = False
+    if not existing_sub_exec_key:
+        exec_choice = st.radio(
+            "Test execution",
+            options=["no", "yes"],
+            format_func=lambda v: {
+                "no": "Create test cases in Jira without creating a sub test execution task",
+                "yes": "Create test cases in Jira and also create a sub test execution task",
+            }[v],
+            key="wiz_jira_push_exec_choice",
+        )
+        create_execution = exec_choice == "yes"
+    else:
+        st.info(f"Existing Sub Test Execution **{existing_sub_exec_key}** will be kept up to date.")
 
     if not existing_test_keys:
         st.write(
             f"This will create **{len(approved_tests)}** new Test issue(s) in Jira project "
             f"**{proj.get('key')}** and link them to story **{story['id']}**."
         )
+        if existing_sub_exec_key:
+            st.write(f"The new test(s) will also be added to **{existing_sub_exec_key}**.")
+        elif create_execution:
+            st.write(
+                f"A **Sub Test Execution** subtask named **\"QA - {story['title']}\"** will "
+                "also be created under this story, with these test(s) added to it."
+            )
         st.caption("This creates real issues in Jira and cannot be undone automatically.")
         cancel_col, confirm_col = st.columns(2)
         with cancel_col:
@@ -1706,8 +1798,12 @@ def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
                 st.rerun()
         with confirm_col:
             if st.button("Yes, push to Jira", type="primary", use_container_width=True, key="wiz_jira_push_confirm"):
-                with st.spinner(f"Creating {len(approved_tests)} test case(s) in Jira..."):
-                    result = _push_approved_tests_to_jira(proj, feat, story, approved_tests, mode="add")
+                with _page_loading_overlay(f"Creating {len(approved_tests)} test case(s) in Jira..."):
+                    result = _push_approved_tests_to_jira(
+                        proj, feat, story, approved_tests, mode="add",
+                        create_execution=create_execution,
+                        existing_sub_exec_key=existing_sub_exec_key,
+                    )
                 st.session_state.wiz_jira_push_result = result
                 st.session_state.wiz_show_jira_confirm = False
                 st.rerun()
@@ -1729,6 +1825,12 @@ def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
         }[v],
         key="wiz_jira_push_mode",
     )
+    if existing_sub_exec_key:
+        st.caption(
+            f"The Sub Test Execution **{existing_sub_exec_key}** will be updated to match: "
+            "replaced/overridden tests stay in it, newly added tests are added to it, and "
+            "unlinked tests are removed from it."
+        )
     st.caption("This updates real data in Jira and cannot be undone automatically.")
 
     cancel_col, confirm_col = st.columns(2)
@@ -1738,10 +1840,12 @@ def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
             st.rerun()
     with confirm_col:
         if st.button("Confirm", type="primary", use_container_width=True, key="wiz_jira_push_confirm_existing"):
-            with st.spinner(f"Updating Jira for {len(approved_tests)} test case(s)..."):
+            with _page_loading_overlay(f"Updating Jira for {len(approved_tests)} test case(s)..."):
                 result = _push_approved_tests_to_jira(
                     proj, feat, story, approved_tests,
                     mode=choice, existing_test_keys=existing_test_keys,
+                    create_execution=create_execution,
+                    existing_sub_exec_key=existing_sub_exec_key,
                 )
             st.session_state.wiz_jira_push_result = result
             st.session_state.wiz_show_jira_confirm = False
@@ -1856,10 +1960,13 @@ def _render_review_test_cases():
         created = jira_push_result.get('created', [])
         updated = jira_push_result.get('updated', [])
         failed = jira_push_result.get('failed', [])
+        test_execution_key = jira_push_result.get('test_execution_key')
         if created:
             st.success(f"Created {len(created)} test case(s) in Jira: {', '.join(created)}")
         if updated:
             st.success(f"Updated {len(updated)} existing test case(s) in Jira: {', '.join(updated)}")
+        if test_execution_key:
+            st.success(f"Sub Test Execution up to date: {test_execution_key}")
         if failed:
             failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
             st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")

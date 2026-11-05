@@ -630,6 +630,53 @@ class XrayCloudClient:
             'test_count': len(test_keys)
         }
 
+    def create_sub_test_execution_in_jira(self, project_key: str, story_key: str,
+                                         test_keys: List[str], summary: str = None) -> Dict:
+        """
+        Create a "Sub Test Execution" issue as a subtask of the given story and
+        add the given tests to it (Xray execution), so the execution lives at
+        story level in the Subtasks panel instead of as a separate top-level
+        Test Execution issue.
+
+        Args:
+            project_key: Jira project key (e.g., 'AGRDIG')
+            story_key: Parent story this sub test execution belongs to
+            test_keys: List of test keys to add to the execution
+            summary: Sub Test Execution title (defaults to "QA - <story_key>")
+
+        Returns:
+            Dict with the created sub test execution's key/id/summary/test_count
+        """
+        if not self.token:
+            self.authenticate()
+
+        from jira_service import JiraService
+        jira_service = JiraService()
+
+        if not summary:
+            summary = f"QA - {story_key}"
+
+        print(f"Creating Sub Test Execution: {summary}")
+
+        sub_test_exec = jira_service.create_sub_test_execution(
+            project_key=project_key,
+            story_key=story_key,
+            summary=summary
+        )
+
+        sub_test_exec_key = sub_test_exec['key']
+        print(f"{Colors.GREEN}Sub Test Execution created: {sub_test_exec_key}{Colors.RESET}")
+
+        # Add tests to the sub test execution using Xray API
+        self.add_tests_to_execution(sub_test_exec_key, test_keys)
+
+        return {
+            'key': sub_test_exec_key,
+            'id': sub_test_exec['id'],
+            'summary': summary,
+            'test_count': len(test_keys)
+        }
+
     def add_tests_to_execution(self, test_exec_key: str, test_keys: List[str]) -> bool:
         """
         Add tests to an existing Test Execution
@@ -663,4 +710,43 @@ class XrayCloudClient:
             return True
         except requests.exceptions.RequestException as e:
             print(f"Error adding tests to execution: {str(e)}")
+            return False
+
+    def remove_tests_from_execution(self, test_exec_key: str, test_keys: List[str]) -> bool:
+        """
+        Remove tests from an existing Test Execution (e.g. when the "unlink"
+        push option replaces the tests that were previously part of a story's
+        Sub Test Execution).
+
+        Args:
+            test_exec_key: Test Execution key
+            test_keys: List of test keys to remove
+
+        Returns:
+            True if successful
+        """
+        if not test_keys:
+            return True
+        if not self.token:
+            self.authenticate()
+
+        url = f"{self.base_url}/testexec/{test_exec_key}/test"
+
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json"
+        }
+
+        try:
+            response = requests.delete(
+                url,
+                json={"remove": test_keys},
+                headers=headers,
+                timeout=30
+            )
+            response.raise_for_status()
+            print(f"{Colors.GREEN}Removed {len(test_keys)} tests from {test_exec_key}{Colors.RESET}")
+            return True
+        except requests.exceptions.RequestException as e:
+            print(f"Error removing tests from execution: {str(e)}")
             return False
