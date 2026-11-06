@@ -582,6 +582,15 @@ def _get_stories_for_feature(project_key, feature_key):
             stories = [_story_meta_to_ui_dict(s, chroma=chroma) for s in stored_stories]
         else:
             jira_service = st.session_state.get('jira_service')
+            if jira_service is None:
+                # jira_service isn't set up yet in this session (e.g. right
+                # after a page refresh). Fall back to showing the stale
+                # cached stories (even if some are missing status/issue_type)
+                # instead of caching an empty list for this feature, which
+                # would otherwise make the whole story list vanish until the
+                # feature's cache entry is cleared/refreshed again.
+                stories = [_story_meta_to_ui_dict(s, chroma=chroma) for s in stored_stories]
+                return stories
             if jira_service is not None:
                 raw_stories = _filter_stories_and_bugs(jira_service.get_stories_in_epic(feature_key))
                 for issue in raw_stories:
@@ -1582,6 +1591,15 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
 
     chroma = ChromaTestCaseStorage()
     try:
+        # Preserve status/priority/assignee/issue_type/labels from the story
+        # already loaded in the UI (sourced from ChromaDB/Jira). store_story()
+        # deletes and recreates the story's metadata from scratch, so without
+        # passing these through, they'd be dropped. That would make this story
+        # fail the "issue_type must be Story/Bug" and "status must be present"
+        # cache-validity checks in _get_stories_for_feature() on the next load,
+        # forcing a live Jira re-fetch - which silently returns an empty list
+        # (and gets cached as such) if jira_service isn't yet set up in the
+        # new session, making the story appear to vanish after a page refresh.
         chroma.store_story(
             story_key=story['id'],
             summary=story.get('title', ''),
@@ -1591,6 +1609,11 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
             acceptance_criteria="\n".join(story.get('ac', [])),
             epic_key=feat.get('key'),
             project_key=proj.get('key'),
+            status=story.get('status', ''),
+            priority=story.get('priority', ''),
+            assignee=story.get('assignee', ''),
+            issue_type=story.get('issue_type', ''),
+            labels=story.get('labels', ''),
         )
         for tc in approved_tests:
             chroma.store_test_case_with_steps(
