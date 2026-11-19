@@ -5,6 +5,8 @@ Select Story -> Generate & Review), built to match the Figma mockups.
 NOTE: This screen currently uses static mock data only. Backend wiring
 (Jira + ChromaDB) will be connected in a later pass.
 """
+import json
+import os
 import re
 from contextlib import contextmanager
 from datetime import datetime
@@ -14,6 +16,66 @@ from wizard_mock_data import MOCK_GENERATED_TESTS
 
 
 STEPS = ["Select project", "Select epic", "Select story", "Generate & review"]
+
+USER_PREFS_FILE = "wizard_user_prefs.json"
+MAX_RECENT_PROJECTS = 5
+
+
+def _load_user_prefs():
+    """Loads persisted favorite/recent project keys from a local JSON file so
+    they survive across app restarts, not just within one browser session."""
+    try:
+        if os.path.exists(USER_PREFS_FILE):
+            with open(USER_PREFS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return {
+                    "favorite_projects": list(data.get("favorite_projects", [])),
+                    "recent_projects": list(data.get("recent_projects", [])),
+                }
+    except Exception as e:
+        print(f"[WIZ] Failed to load user preferences: {e}")
+    return {"favorite_projects": [], "recent_projects": []}
+
+
+def _save_user_prefs():
+    """Persists the current session's favorite/recent project keys to disk."""
+    try:
+        with open(USER_PREFS_FILE, "w", encoding="utf-8") as f:
+            json.dump({
+                "favorite_projects": st.session_state.get("wiz_favorite_projects", []),
+                "recent_projects": st.session_state.get("wiz_recent_projects", []),
+            }, f)
+    except Exception as e:
+        print(f"[WIZ] Failed to save user preferences: {e}")
+
+
+def _ensure_prefs_loaded():
+    if "wiz_favorite_projects" not in st.session_state or "wiz_recent_projects" not in st.session_state:
+        prefs = _load_user_prefs()
+        st.session_state.wiz_favorite_projects = prefs["favorite_projects"]
+        st.session_state.wiz_recent_projects = prefs["recent_projects"]
+
+
+def _toggle_favorite_project(project_key):
+    _ensure_prefs_loaded()
+    favorites = st.session_state.wiz_favorite_projects
+    if project_key in favorites:
+        favorites.remove(project_key)
+    else:
+        favorites.append(project_key)
+    _save_user_prefs()
+
+
+def _record_recent_project(project_key):
+    """Moves project_key to the front of the recently-used list, capped at
+    MAX_RECENT_PROJECTS, and persists it."""
+    _ensure_prefs_loaded()
+    recents = st.session_state.wiz_recent_projects
+    if project_key in recents:
+        recents.remove(project_key)
+    recents.insert(0, project_key)
+    st.session_state.wiz_recent_projects = recents[:MAX_RECENT_PROJECTS]
+    _save_user_prefs()
 
 
 @contextmanager
@@ -335,13 +397,25 @@ def _parse_ac_items(ac_text):
     return items
 
 
+def _split_test_counts(test_cases):
+    """Split a list of ChromaDB test case dicts (as returned by
+    get_test_cases_by_story) into (ai_generated_count, jira_linked_count)
+    based on each test case's 'source' tag."""
+    jira_count = sum(1 for tc in test_cases if tc.get('source') == 'xray')
+    ai_count = len(test_cases) - jira_count
+    return ai_count, jira_count
+
+
 def _story_meta_to_ui_dict(story_meta, chroma=None):
     """Convert a ChromaDB story metadata dict into the shape the Select Story UI expects."""
     story_key = story_meta.get("story_key", "")
     test_count = int(story_meta.get("test_case_count", "0") or 0)
+    ai_tests, jira_tests = 0, 0
     if chroma is not None and story_key:
         try:
-            test_count = len(chroma.get_test_cases_by_story(story_key))
+            test_cases = chroma.get_test_cases_by_story(story_key)
+            test_count = len(test_cases)
+            ai_tests, jira_tests = _split_test_counts(test_cases)
         except Exception:
             pass
     ac_text = story_meta.get("acceptance_criteria", "") or ""
@@ -353,6 +427,8 @@ def _story_meta_to_ui_dict(story_meta, chroma=None):
         "status": story_meta.get("status", "To do"),
         "in_db": True,
         "tests": test_count,
+        "ai_tests": ai_tests,
+        "jira_tests": jira_tests,
         "ac": ac_list,
         "ac_items": ac_items,
         "description": story_meta.get("description", ""),
@@ -536,7 +612,12 @@ def _get_stories_for_feature(project_key, feature_key):
         # cases fetched/stored before this feature was opened), while
         # "Get latest stories" (which clears this cache) remains available
         # for a full refresh.
-        if feature_key not in st.session_state.wiz_stories_synced:
+        # Also force a resync if any cached story predates the ai_tests/jira_tests
+        # split (e.g. cached by an earlier app version in this same session) -
+        # otherwise it would be stuck showing 0/0 until "Get latest stories" is
+        # clicked, even though "synced" was already marked true.
+        needs_split_backfill = any('ai_tests' not in s for s in cached_stories)
+        if feature_key not in st.session_state.wiz_stories_synced or needs_split_backfill:
             try:
                 chroma = _get_chroma()
                 xray_client = _get_xray_client()
@@ -548,11 +629,12 @@ def _get_stories_for_feature(project_key, feature_key):
                         s["tests"] = _fetch_and_store_existing_tests_for_story(
                             chroma, xray_client, story_key, feature_key, project_key
                         )
-                    else:
-                        try:
-                            s["tests"] = len(chroma.get_test_cases_by_story(story_key))
-                        except Exception:
-                            pass
+                    try:
+                        test_cases = chroma.get_test_cases_by_story(story_key)
+                        s["tests"] = len(test_cases)
+                        s["ai_tests"], s["jira_tests"] = _split_test_counts(test_cases)
+                    except Exception:
+                        pass
             except Exception:
                 pass
             st.session_state.wiz_stories_synced.add(feature_key)
@@ -626,12 +708,21 @@ def _get_stories_for_feature(project_key, feature_key):
                     linked_tests = _fetch_and_store_existing_tests_for_story(
                         chroma, xray_client, story_key, feature_key, project_key
                     )
+                    ai_tests, jira_tests = 0, 0
+                    try:
+                        ai_tests, jira_tests = _split_test_counts(
+                            chroma.get_test_cases_by_story(story_key)
+                        )
+                    except Exception:
+                        pass
                     stories.append({
                         "id": story_key,
                         "title": summary,
                         "status": status,
                         "in_db": True,
                         "tests": linked_tests,
+                        "ai_tests": ai_tests,
+                        "jira_tests": jira_tests,
                         "ac": ac_list,
                         "ac_items": ac_items,
                         "description": description,
@@ -798,6 +889,11 @@ def _render_sidebar():
                      type="primary" if current_view == 'history' else "secondary"):
             st.session_state.wiz_view = 'history'
             st.rerun()
+        if st.button("Generate from story ID", key="nav_manual_story", use_container_width=True,
+                     type="primary" if current_view == 'manual_story' else "secondary"):
+            st.session_state.wiz_view = 'manual_story'
+            st.session_state.wiz_manual_substep = 'entry'
+            st.rerun()
         from config import Config
         user_email = Config.JIRA_EMAIL or "Not configured"
         initials = "".join(part[0] for part in user_email.split("@")[0].replace(".", " ").split()[:2]).upper() or "?"
@@ -817,6 +913,7 @@ def _render_topbar(is_connected: bool):
         'library': "Test case library",
         'overview': "Overview",
         'history': "Generation history",
+        'manual_story': "Generate from story ID",
     }
     crumb_label = crumb_map.get(view, "Test case generator")
     jira_status = '<span class="wiz-jira-pill">Jira connected</span>' if is_connected else '<span style="color:#dc2626;font-weight:600;">Jira disconnected</span>'
@@ -868,12 +965,17 @@ def display_test_case_generator_wizard():
     if 'wiz_generation_history' not in st.session_state:
         st.session_state.wiz_generation_history = []
 
+    if 'wiz_manual_substep' not in st.session_state:
+        st.session_state.wiz_manual_substep = 'entry'
+
     if st.session_state.wiz_view == 'library':
         _render_test_case_library()
     elif st.session_state.wiz_view == 'overview':
         _render_overview()
     elif st.session_state.wiz_view == 'history':
         _render_generation_history()
+    elif st.session_state.wiz_view == 'manual_story':
+        _render_manual_story_section()
     else:
         step = st.session_state.wiz_step
         if step == 0:
@@ -881,7 +983,10 @@ def display_test_case_generator_wizard():
         elif step == 1:
             _render_select_feature()
         elif step == 2:
-            _render_select_story()
+            if st.session_state.wiz_substep == 'clarify':
+                _render_clarify_questions(*_current_story())
+            else:
+                _render_select_story()
         else:
             _render_review_test_cases()
 
@@ -966,7 +1071,48 @@ def _render_generation_history():
         st.rerun()
 
 
+def _render_project_card(proj, key_prefix):
+    """Renders one project selection card (title + favorite star + select
+    button). Shared by the Favorites, Recently used, and full project grids
+    so all three stay visually/behaviorally consistent. `key_prefix` keeps
+    Streamlit widget keys unique across the different grids a project might
+    appear in simultaneously (e.g. a project can be both a favorite and in
+    the full list)."""
+    selected = st.session_state.wiz_project == proj['key']
+    is_favorite = proj['key'] in st.session_state.wiz_favorite_projects
+    with st.container(border=True):
+        title_col, star_col = st.columns([5, 1])
+        with title_col:
+            title = f"{proj['name']}" + ("  ✓" if selected else "")
+            st.markdown(f'<div class="wiz-card-title">{title}</div>', unsafe_allow_html=True)
+        with star_col:
+            if st.button("★" if is_favorite else "☆", key=f"{key_prefix}_fav_{proj['key']}",
+                         help="Remove from favorites" if is_favorite else "Add to favorites"):
+                _toggle_favorite_project(proj['key'])
+                st.rerun()
+        st.markdown(f'<div class="wiz-card-sub">Jira project &middot; {proj["key"]}</div>', unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="wiz-meta" style="display:flex;justify-content:space-between;margin-top:6px;">'
+            f'<span>{proj["updated"]}</span><span style="color:#16a34a;font-weight:600;">Synced</span></div>',
+            unsafe_allow_html=True
+        )
+        if st.button("Select" if not selected else "Selected", key=f"{key_prefix}_select_{proj['key']}",
+                     type="primary" if selected else "secondary", use_container_width=True):
+            st.session_state.wiz_project = proj['key']
+            _record_recent_project(proj['key'])
+            st.rerun()
+
+
+def _render_project_grid(projects, key_prefix, columns=3):
+    cols = st.columns(columns)
+    for i, proj in enumerate(projects):
+        with cols[i % columns]:
+            _render_project_card(proj, key_prefix)
+
+
 def _render_select_project():
+    _ensure_prefs_loaded()
+
     st.markdown('<div class="wiz-kicker">AI-powered quality assurance</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-title">Better test coverage starts here.</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-subtitle">Turn user stories into structured, review-ready test cases. Start by selecting a project.</div>', unsafe_allow_html=True)
@@ -1003,6 +1149,26 @@ def _render_select_project():
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
+    # Favorites and recently-used projects are shown as quick-pick strips
+    # above the full project list, so the user doesn't have to search/scroll
+    # to get back to a project they work with often.
+    projects_by_key = {p['key']: p for p in all_projects}
+    favorite_projects = [projects_by_key[k] for k in st.session_state.wiz_favorite_projects if k in projects_by_key]
+    recent_projects = [
+        projects_by_key[k] for k in st.session_state.wiz_recent_projects
+        if k in projects_by_key and k not in st.session_state.wiz_favorite_projects
+    ]
+
+    if favorite_projects:
+        st.markdown("**&#9733; Favorites**", unsafe_allow_html=True)
+        _render_project_grid(favorite_projects, key_prefix="wiz_fav_grid")
+        st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
+
+    if recent_projects:
+        st.markdown("**Recently used**")
+        _render_project_grid(recent_projects, key_prefix="wiz_recent_grid")
+        st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
+
     proj_label_col, proj_count_col = st.columns([3, 2])
     with proj_label_col:
         st.markdown("**Select a project**")
@@ -1015,23 +1181,7 @@ def _render_select_project():
 
     projects = [p for p in all_projects if query.lower() in p['name'].lower() or query.lower() in p['key'].lower()] if query else all_projects
 
-    cols = st.columns(3)
-    for i, proj in enumerate(projects):
-        with cols[i % 3]:
-            with st.container(border=True):
-                selected = st.session_state.wiz_project == proj['key']
-                title = f"{proj['name']}" + ("  ✓" if selected else "")
-                st.markdown(f'<div class="wiz-card-title">{title}</div>', unsafe_allow_html=True)
-                st.markdown(f'<div class="wiz-card-sub">Jira project &middot; {proj["key"]}</div>', unsafe_allow_html=True)
-                st.markdown(
-                    f'<div class="wiz-meta" style="display:flex;justify-content:space-between;margin-top:6px;">'
-                    f'<span>{proj["updated"]}</span><span style="color:#16a34a;font-weight:600;">Synced</span></div>',
-                    unsafe_allow_html=True
-                )
-                if st.button("Select" if not selected else "Selected", key=f"wiz_proj_{proj['key']}",
-                             type="primary" if selected else "secondary", use_container_width=True):
-                    st.session_state.wiz_project = proj['key']
-                    st.rerun()
+    _render_project_grid(projects, key_prefix="wiz_proj")
 
 
 def _render_select_feature():
@@ -1057,20 +1207,13 @@ def _render_select_feature():
             last_updated_display = "Unknown"
 
     st.markdown('<div class="wiz-selected-bar">', unsafe_allow_html=True)
-    sel_col, change_col = st.columns([4, 1])
-    with sel_col:
-        st.markdown(
-            f'<div class="wiz-meta">SELECTED PROJECT</div>'
-            f'<div class="wiz-card-title">{proj["name"]}</div>'
-            f'<div class="wiz-meta">{len(features)} epics &middot; {sum(f.get("stories", 0) for f in features)} stories</div>'
-            f'<div class="wiz-meta" title="Updated whenever a feature&#39;s stories/test cases are fetched from Jira, either automatically on first open or via that feature&#39;s Fetch from Jira button">Last fetched from Jira: {last_updated_display}</div>',
-            unsafe_allow_html=True
-        )
-    with change_col:
-        if st.button("Change project", use_container_width=True, key="wiz_change_project"):
-            st.session_state.wiz_step = 0
-            st.session_state.wiz_project = None
-            st.rerun()
+    st.markdown(
+        f'<div class="wiz-meta">SELECTED PROJECT</div>'
+        f'<div class="wiz-card-title">{proj["name"]}</div>'
+        f'<div class="wiz-meta">{len(features)} epics &middot; {sum(f.get("stories", 0) for f in features)} stories</div>'
+        f'<div class="wiz-meta" title="Updated whenever a feature&#39;s stories/test cases are fetched from Jira, either automatically on first open or via that feature&#39;s Fetch from Jira button">Last fetched from Jira: {last_updated_display}</div>',
+        unsafe_allow_html=True
+    )
     st.markdown('</div>', unsafe_allow_html=True)
 
     with st.bottom:
@@ -1133,7 +1276,7 @@ def _render_select_feature():
                     if feat.get("in_db") else ""
                 )
                 st.markdown(
-                    f'<div class="wiz-card-title">{feat["name"]} <span class="wiz-meta">{feat["key"]}</span> {db_badge}</div>',
+                    f'<div class="wiz-card-title">{feat["key"]} &middot; {feat["name"]} {db_badge}</div>',
                     unsafe_allow_html=True
                 )
             with c2:
@@ -1332,10 +1475,48 @@ def _render_select_story():
 
                 st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
                 if story.get('in_db'):
-                    st.markdown(f'<div class="wiz-meta-dark">{story["tests"]} test case(s) linked</div>', unsafe_allow_html=True)
+                    jira_tests = story.get('jira_tests', 0)
+                    ai_tests = story.get('ai_tests', 0)
+                    st.markdown(
+                        f'<div class="wiz-meta-dark">{jira_tests} test case(s) linked in Jira</div>'
+                        f'<div class="wiz-meta-dark">{ai_tests} test case(s) generated by AI (in ChromaDB)</div>',
+                        unsafe_allow_html=True
+                    )
                 st.caption("Database - synced" if story['in_db'] else "Not yet imported")
         else:
             st.caption("Select a story on the left to preview its details here.")
+
+
+# A story is treated as "low context" when its description and acceptance
+# criteria are both too thin to reliably infer behavior from - in that case
+# the wizard asks the user a few clarifying questions before generating,
+# instead of letting the AI guess at missing details.
+LOW_CONTEXT_MIN_DESCRIPTION_WORDS = 15
+LOW_CONTEXT_MIN_AC_WORDS = 10
+MAX_CLARIFYING_QUESTIONS = 3
+
+# Human-readable labels for the testing-relevant gap categories the AI tags
+# each clarifying question with, shown as a small badge above the question so
+# the user knows *why* it's being asked instead of it feeling like a generic
+# form field.
+_CLARIFY_CATEGORY_LABELS = {
+    'functional_behavior': 'Functional behavior',
+    'negative_error': 'Negative / error handling',
+    'boundary_validation': 'Boundary & validation rules',
+    'roles_permissions': 'Roles & permissions',
+    'integration_dependency': 'Integration & dependencies',
+}
+
+
+def _is_low_context_story(story) -> bool:
+    """Heuristic check for whether a story has too little description/AC to
+    generate accurate test cases without asking clarifying questions first."""
+    description = (story.get('description') or '').strip()
+    ac_text = " ".join(story.get('ac', []) or []).strip() or (story.get('acceptance_criteria') or '').strip()
+    return (
+        len(description.split()) < LOW_CONTEXT_MIN_DESCRIPTION_WORDS
+        and len(ac_text.split()) < LOW_CONTEXT_MIN_AC_WORDS
+    )
 
 
 def _run_generation_with_overlay(proj, feat, story):
@@ -1344,10 +1525,31 @@ def _run_generation_with_overlay(proj, feat, story):
 
     Replaces the old step-by-step animated "generating" progress screen with
     a single simple page-spinner loading state.
+
+    If the story is low on context (thin description/AC) and clarifying
+    questions haven't been collected yet for it, this instead routes to the
+    clarifying-questions screen (`_render_clarify_questions`) and defers
+    generation until the user answers (or skips) them.
     """
+    clarify_ready_for = st.session_state.get('wiz_clarify_ready_for')
+
+    if clarify_ready_for != story['id'] and _is_low_context_story(story):
+        # Kick off (or continue) the clarifying-questions flow instead of
+        # generating immediately.
+        st.session_state.wiz_clarify_story = story['id']
+        st.session_state.wiz_clarify_qa_history = []
+        st.session_state.wiz_clarify_answers = {}
+        st.session_state.pop('wiz_clarify_current_question', None)
+        st.session_state.pop('wiz_clarify_reasoning', None)
+        st.session_state.pop('wiz_clarify_category', None)
+        st.session_state.wiz_substep = 'clarify'
+        return
+
+    clarifications = st.session_state.get('wiz_clarify_answers') if clarify_ready_for == story['id'] else None
+
     with _page_loading_overlay("Generating your test cases... this usually takes less than a minute."):
         try:
-            tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=None)
+            tests = _run_ai_generation(story, feat, proj['key'], num_test_cases=None, clarifications=clarifications)
             st.session_state.wiz_tests = tests
             st.session_state.wiz_tests_story = story['id']
             st.session_state.wiz_gen_error = None
@@ -1356,8 +1558,132 @@ def _run_generation_with_overlay(proj, feat, story):
             print(f"[WIZ-GEN] Generation FAILED: {e}")
             traceback.print_exc()
             st.session_state.wiz_gen_error = str(e)
+
+    # Clear clarify state now that generation has run, so a future
+    # "Regenerate" on a different (or the same, re-edited) story re-evaluates
+    # low-context detection from scratch.
+    for key in ('wiz_clarify_story', 'wiz_clarify_ready_for', 'wiz_clarify_qa_history',
+                'wiz_clarify_current_question', 'wiz_clarify_reasoning', 'wiz_clarify_category',
+                'wiz_clarify_answers'):
+        st.session_state.pop(key, None)
+
     st.session_state.wiz_step = 3
     st.session_state.wiz_substep = 'review'
+
+
+def _render_clarify_questions(proj, feat, story):
+    """Asks the user 1-3 clarifying questions (one at a time) before
+    generating test cases for a low-context story. Mirrors the clarifying-
+    questions flow already used in app.py, reusing
+    AITestGenerator.generate_next_clarifying_question.
+    """
+    from ai_test_generator import AITestGenerator
+
+    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">A few quick questions first</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="wiz-subtitle">This story has limited description/acceptance criteria. '
+        'Answering a couple of questions helps generate more accurate test cases.</div>',
+        unsafe_allow_html=True
+    )
+
+    new_story = {
+        'story_key': story['id'],
+        'title': story['title'],
+        'description': story.get('description', ''),
+        'acceptance_criteria': "\n".join(story.get('ac', [])),
+    }
+
+    qa_history = st.session_state.setdefault('wiz_clarify_qa_history', [])
+
+    if 'wiz_clarify_current_question' not in st.session_state:
+        clarifier = AITestGenerator()
+        with st.spinner("Checking if anything needs clarification before generating..."):
+            next_q_result = clarifier.generate_next_clarifying_question(
+                new_story, None, qa_history, max_questions=MAX_CLARIFYING_QUESTIONS
+            )
+        if next_q_result.get('success') and next_q_result.get('needs_more') and next_q_result.get('question'):
+            st.session_state.wiz_clarify_current_question = next_q_result['question']
+            st.session_state.wiz_clarify_reasoning = next_q_result.get('reasoning', '')
+            st.session_state.wiz_clarify_category = next_q_result.get('category')
+        else:
+            st.session_state.wiz_clarify_current_question = None
+
+    question_item = st.session_state.get('wiz_clarify_current_question')
+
+    if not question_item:
+        # No more questions needed (or the AI check failed) - proceed to generation.
+        st.session_state.wiz_clarify_ready_for = story['id']
+        st.session_state.wiz_substep = 'generating'
+        _run_generation_with_overlay(proj, feat, story)
+        st.rerun()
+        return
+
+    q_idx = len(qa_history)
+    question_text = question_item.get('question', '')
+    options = [o for o in (question_item.get('options') or []) if o.strip().lower() not in ('other', 'others')]
+
+    with st.container(border=True):
+        category_label = _CLARIFY_CATEGORY_LABELS.get(st.session_state.get('wiz_clarify_category'))
+        if category_label:
+            st.markdown(f'<span class="wiz-badge badge-grey">{category_label}</span>', unsafe_allow_html=True)
+        if st.session_state.get('wiz_clarify_reasoning'):
+            st.caption(st.session_state.wiz_clarify_reasoning)
+        st.caption(f"Question {q_idx + 1} of up to {MAX_CLARIFYING_QUESTIONS}")
+        st.markdown(f"**{question_text}**")
+
+        checked_options = []
+        with st.form(f"wiz_clarify_form_{q_idx}"):
+            if options:
+                st.caption("Check all that apply, or type your own answer below")
+                for opt_i, opt in enumerate(options):
+                    if st.checkbox(opt, key=f"wiz_clarify_opt_{q_idx}_{opt_i}"):
+                        checked_options.append(opt)
+            answer = st.text_input(
+                "Your own answer (optional)" if options else "Your answer",
+                key=f"wiz_clarify_input_{q_idx}"
+            )
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                next_clicked = st.form_submit_button("Next", type="primary", use_container_width=True)
+            with col2:
+                skip_clicked = st.form_submit_button("Skip this question", use_container_width=True)
+            with col3:
+                skip_all_clicked = st.form_submit_button("Skip all & generate", use_container_width=True)
+
+        if next_clicked:
+            parts = []
+            if checked_options:
+                parts.append(", ".join(checked_options))
+            if answer and answer.strip():
+                parts.append(answer.strip())
+            final_answer = "; ".join(parts) if parts else ""
+            if final_answer:
+                st.session_state.wiz_clarify_answers[question_text] = final_answer
+            qa_history.append({'question': question_text, 'answer': final_answer})
+            st.session_state.pop('wiz_clarify_current_question', None)
+            st.rerun()
+
+        if skip_clicked:
+            qa_history.append({'question': question_text, 'answer': ''})
+            st.session_state.pop('wiz_clarify_current_question', None)
+            st.rerun()
+
+        if skip_all_clicked:
+            st.session_state.pop('wiz_clarify_current_question', None)
+            st.session_state.wiz_clarify_ready_for = story['id']
+            st.session_state.wiz_substep = 'generating'
+            _run_generation_with_overlay(proj, feat, story)
+            st.rerun()
+
+    if st.button("Cancel and go back to story", key="wiz_clarify_cancel"):
+        for key in ('wiz_clarify_story', 'wiz_clarify_ready_for', 'wiz_clarify_qa_history',
+                    'wiz_clarify_current_question', 'wiz_clarify_reasoning', 'wiz_clarify_category',
+                    'wiz_clarify_answers'):
+            st.session_state.pop(key, None)
+        st.session_state.wiz_substep = 'generating'
+        st.rerun()
 
 
 def _current_story():
@@ -1423,11 +1749,14 @@ def _dialog_tests_exist():
     proj, feat, story = _current_story()
     st.markdown("#### Test cases already exist")
     st.caption("Test cases already exist. Do you want to override them and generate new test cases?")
+    jira_tests = story.get("jira_tests", 0)
+    ai_tests = story.get("ai_tests", story.get("tests", 0))
     st.markdown(
         f'<div class="wiz-dialog-card">'
         f'<div class="wiz-dialog-breadcrumb">{proj["name"]} / {feat["name"]}</div>'
         f'<div class="wiz-card-title">{story["id"]} - {story["title"]}</div>'
-        f'<div class="wiz-meta">{story["tests"]} test cases found - {story.get("version", "")}</div>'
+        f'<div class="wiz-meta">{jira_tests} test case(s) linked in Jira &nbsp;|&nbsp; '
+        f'{ai_tests} test case(s) generated by AI (in ChromaDB)</div>'
         f'</div>'
         f'<div class="wiz-dialog-note">Regeneration replaces the current test cases after your review and save.</div>',
         unsafe_allow_html=True
@@ -1463,10 +1792,15 @@ def _selector_pill_row():
         st.markdown(f"**{story['id']} - {story['title']}**")
 
 
-def _run_ai_generation(story, feat, project_key, num_test_cases=None):
+def _run_ai_generation(story, feat, project_key, num_test_cases=None, clarifications=None):
     """Generate real test cases via Azure OpenAI (AITestGenerator), using all
     stories/test cases already stored under this feature (epic) as context -
     same approach used in the main app's "Based on Feature Table" method.
+
+    clarifications: optional dict mapping clarifying question -> user's answer,
+    collected via the low-context clarifying-questions flow (see
+    `_is_low_context_story` / `_render_clarify_questions`) and used to resolve
+    ambiguity before generation.
 
     Returns a list of dicts shaped for the review screen (`_render_review_test_cases`):
     id, title, priority, type, preconditions, steps, test_data, expected.
@@ -1505,11 +1839,22 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=None):
         similar_test_cases=feature_tests,
         num_test_cases=num_test_cases,
         use_full_context=True,
+        clarifications=clarifications,
     )
 
     print(f"[WIZ-GEN] AITestGenerator returned success={gen_result.get('success')}, "
           f"num_test_cases={len(gen_result.get('test_cases', []) or [])}, error={gen_result.get('error')}")
 
+    return _tests_from_gen_result(gen_result, story['id'])
+
+
+def _tests_from_gen_result(gen_result, story_id):
+    """Shared parsing of an AITestGenerator.generate_test_cases() result into
+    the list-of-dicts shape the review screens expect (id, title, priority,
+    type, preconditions, steps, steps_raw, test_data, expected). Raises
+    RuntimeError if generation failed. Used by both epic-based generation
+    (`_run_ai_generation`) and the standalone manual-story flow
+    (`_run_manual_ai_generation`)."""
     if not gen_result.get('success'):
         raise RuntimeError(gen_result.get('error', 'Unknown error generating test cases'))
 
@@ -1520,7 +1865,7 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=None):
         data_lines = [s.get('Data', '') for s in steps if s.get('Data')]
         expected_lines = [s.get('Expected Result', '') for s in steps if s.get('Expected Result')]
         tests.append({
-            "id": f"{story['id']}_AI_TC{idx:03d}",
+            "id": f"{story_id}_AI_TC{idx:03d}",
             "title": tc.get('title', f'Test Case {idx}'),
             "priority": "Medium",
             "type": "Functional",
@@ -1531,6 +1876,414 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=None):
             "expected": "\n".join(expected_lines),
         })
     return tests
+
+
+def _run_manual_ai_generation(new_story, num_test_cases=None, clarifications=None):
+    """Generate test cases for a manually-entered story that isn't linked to
+    any Jira epic/story. Uses ChromaDB vector search across all previously
+    stored stories (not scoped to a project/epic) to pull in similar
+    stories/test cases as few-shot context, same RAG approach as the main
+    app's "Based on Similar Stories" method.
+    """
+    from ai_test_generator import AITestGenerator
+    from chroma_storage import ChromaTestCaseStorage
+
+    print(f"[WIZ-GEN] Starting manual AI generation for ad-hoc story '{new_story.get('title')}'")
+
+    chroma = ChromaTestCaseStorage()
+    query = f"{new_story.get('title', '')} {new_story.get('description', '')}".strip()
+
+    try:
+        similar_stories = chroma.search_similar_stories(query, n_results=5) if query else []
+    except Exception as e:
+        print(f"[WIZ-GEN] search_similar_stories failed: {e}")
+        similar_stories = []
+
+    similar_test_cases = []
+    for sim_story in similar_stories:
+        try:
+            similar_test_cases.extend(chroma.get_test_cases_by_story(sim_story.get('story_key', '')))
+        except Exception as e:
+            print(f"[WIZ-GEN] get_test_cases_by_story failed for {sim_story.get('story_key')}: {e}")
+
+    print(f"[WIZ-GEN] Manual generation context: {len(similar_stories)} similar stories, "
+          f"{len(similar_test_cases)} similar test cases. Calling AITestGenerator.generate_test_cases()...")
+
+    ai_generator = AITestGenerator()
+    gen_result = ai_generator.generate_test_cases(
+        new_story=new_story,
+        similar_stories=similar_stories,
+        similar_test_cases=similar_test_cases,
+        num_test_cases=num_test_cases,
+        clarifications=clarifications,
+    )
+
+    print(f"[WIZ-GEN] AITestGenerator returned success={gen_result.get('success')}, "
+          f"num_test_cases={len(gen_result.get('test_cases', []) or [])}, error={gen_result.get('error')}")
+
+    return _tests_from_gen_result(gen_result, new_story['story_key'])
+
+
+def _render_manual_story_section():
+    """Entry point for the standalone 'Generate from story text' section, for
+    stories that aren't linked to any Jira epic/project. Dispatches between
+    the entry form, clarifying questions (for low-context input), and the
+    results/review screen based on `wiz_manual_substep`.
+    """
+    substep = st.session_state.get('wiz_manual_substep', 'entry')
+    if substep == 'clarify':
+        _render_manual_clarify_questions()
+    elif substep == 'review':
+        _render_manual_review()
+    else:
+        _render_manual_entry_form()
+
+
+def _render_manual_entry_form():
+    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">Generate from story ID</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="wiz-subtitle">For stories that aren\'t linked to a Jira epic/project in this wizard - '
+        'enter the Jira story ID to fetch its details and generate test cases.</div>',
+        unsafe_allow_html=True
+    )
+
+    gen_error = st.session_state.get('wiz_manual_gen_error')
+    if gen_error:
+        st.error(f"Could not generate test cases: {gen_error}")
+
+    with st.form("wiz_manual_entry_form"):
+        story_id_input = st.text_input(
+            "Jira story ID *", key="wiz_manual_story_id",
+            placeholder="e.g. AGRDIG-1234"
+        )
+        num_tests_input = st.number_input(
+            "Number of test cases (optional - leave at 0 to let the AI decide)",
+            min_value=0, max_value=30, value=0, step=1, key="wiz_manual_num_tests"
+        )
+        submitted = st.form_submit_button("Fetch & generate test cases", type="primary")
+
+    if submitted:
+        story_id = (story_id_input or "").strip().upper()
+        if not story_id:
+            st.error("Enter a Jira story ID.")
+            return
+
+        jira_service = st.session_state.get('jira_service')
+        if jira_service is None:
+            st.error("Jira connection is not available in this session.")
+            return
+
+        try:
+            with st.spinner(f"Fetching {story_id} from Jira..."):
+                issue = jira_service.get_issue(story_id)
+        except Exception as e:
+            st.error(f"Could not fetch {story_id} from Jira: {e}")
+            return
+
+        if not issue:
+            st.error(f"Story {story_id} not found in Jira.")
+            return
+
+        fields = issue.get('fields', {})
+        title = fields.get('summary', '')
+        raw_description = jira_service._adf_to_markdown(fields.get('description', '')) or ''
+        description, acceptance_criteria = _split_description_and_ac(raw_description)
+        if not acceptance_criteria:
+            acceptance_criteria = _extract_acceptance_criteria_field(jira_service, fields)
+        ac_items = [item["text"] for item in _parse_ac_items(acceptance_criteria)]
+
+        story = {
+            'id': story_id,
+            'story_key': story_id,
+            'title': title,
+            'description': description.strip(),
+            'ac': ac_items,
+            'acceptance_criteria': "\n".join(ac_items) if ac_items else acceptance_criteria.strip(),
+        }
+        num_test_cases = int(num_tests_input) if num_tests_input else None
+
+        st.session_state.wiz_manual_story = story
+        st.session_state.wiz_manual_num_tests_value = num_test_cases
+        st.session_state.wiz_manual_gen_error = None
+
+        if _is_low_context_story(story):
+            st.session_state.wiz_manual_qa_history = []
+            st.session_state.wiz_manual_answers = {}
+            st.session_state.pop('wiz_manual_current_question', None)
+            st.session_state.pop('wiz_manual_reasoning', None)
+            st.session_state.pop('wiz_manual_category', None)
+            st.session_state.wiz_manual_substep = 'clarify'
+        else:
+            _run_manual_generation_with_overlay(story, num_test_cases, clarifications=None)
+            st.session_state.wiz_manual_substep = 'review'
+        st.rerun()
+
+
+def _run_manual_generation_with_overlay(story, num_test_cases, clarifications):
+    with _page_loading_overlay("Generating your test cases... this usually takes less than a minute."):
+        try:
+            tests = _run_manual_ai_generation(story, num_test_cases=num_test_cases, clarifications=clarifications)
+            st.session_state.wiz_manual_tests = tests
+            st.session_state.wiz_manual_gen_error = None
+        except Exception as e:
+            import traceback
+            print(f"[WIZ-GEN] Manual generation FAILED: {e}")
+            traceback.print_exc()
+            st.session_state.wiz_manual_gen_error = str(e)
+            st.session_state.wiz_manual_tests = []
+
+
+def _render_manual_clarify_questions():
+    """Clarifying-questions screen for the manual-story flow, mirroring
+    `_render_clarify_questions` used for epic-linked stories."""
+    from ai_test_generator import AITestGenerator
+
+    story = st.session_state.get('wiz_manual_story')
+    if not story:
+        st.session_state.wiz_manual_substep = 'entry'
+        st.rerun()
+        return
+
+    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">A few quick questions first</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="wiz-subtitle">This story has limited description/acceptance criteria. '
+        'Answering a couple of questions helps generate more accurate test cases.</div>',
+        unsafe_allow_html=True
+    )
+
+    qa_history = st.session_state.setdefault('wiz_manual_qa_history', [])
+    st.session_state.setdefault('wiz_manual_answers', {})
+
+    if 'wiz_manual_current_question' not in st.session_state:
+        clarifier = AITestGenerator()
+        with st.spinner("Checking if anything needs clarification before generating..."):
+            next_q_result = clarifier.generate_next_clarifying_question(
+                story, None, qa_history, max_questions=MAX_CLARIFYING_QUESTIONS
+            )
+        if next_q_result.get('success') and next_q_result.get('needs_more') and next_q_result.get('question'):
+            st.session_state.wiz_manual_current_question = next_q_result['question']
+            st.session_state.wiz_manual_reasoning = next_q_result.get('reasoning', '')
+            st.session_state.wiz_manual_category = next_q_result.get('category')
+        else:
+            st.session_state.wiz_manual_current_question = None
+
+    question_item = st.session_state.get('wiz_manual_current_question')
+
+    if not question_item:
+        _run_manual_generation_with_overlay(
+            story, st.session_state.get('wiz_manual_num_tests_value'),
+            clarifications=st.session_state.get('wiz_manual_answers')
+        )
+        st.session_state.wiz_manual_substep = 'review'
+        st.rerun()
+        return
+
+    q_idx = len(qa_history)
+    question_text = question_item.get('question', '')
+    options = [o for o in (question_item.get('options') or []) if o.strip().lower() not in ('other', 'others')]
+
+    with st.container(border=True):
+        category_label = _CLARIFY_CATEGORY_LABELS.get(st.session_state.get('wiz_manual_category'))
+        if category_label:
+            st.markdown(f'<span class="wiz-badge badge-grey">{category_label}</span>', unsafe_allow_html=True)
+        if st.session_state.get('wiz_manual_reasoning'):
+            st.caption(st.session_state.wiz_manual_reasoning)
+        st.caption(f"Question {q_idx + 1} of up to {MAX_CLARIFYING_QUESTIONS}")
+        st.markdown(f"**{question_text}**")
+
+        checked_options = []
+        with st.form(f"wiz_manual_clarify_form_{q_idx}"):
+            if options:
+                st.caption("Check all that apply, or type your own answer below")
+                for opt_i, opt in enumerate(options):
+                    if st.checkbox(opt, key=f"wiz_manual_opt_{q_idx}_{opt_i}"):
+                        checked_options.append(opt)
+            answer = st.text_input(
+                "Your own answer (optional)" if options else "Your answer",
+                key=f"wiz_manual_input_{q_idx}"
+            )
+
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                next_clicked = st.form_submit_button("Next", type="primary", use_container_width=True)
+            with col2:
+                skip_clicked = st.form_submit_button("Skip this question", use_container_width=True)
+            with col3:
+                skip_all_clicked = st.form_submit_button("Skip all & generate", use_container_width=True)
+
+        if next_clicked:
+            parts = []
+            if checked_options:
+                parts.append(", ".join(checked_options))
+            if answer and answer.strip():
+                parts.append(answer.strip())
+            final_answer = "; ".join(parts) if parts else ""
+            if final_answer:
+                st.session_state.wiz_manual_answers[question_text] = final_answer
+            qa_history.append({'question': question_text, 'answer': final_answer})
+            st.session_state.pop('wiz_manual_current_question', None)
+            st.rerun()
+
+        if skip_clicked:
+            qa_history.append({'question': question_text, 'answer': ''})
+            st.session_state.pop('wiz_manual_current_question', None)
+            st.rerun()
+
+        if skip_all_clicked:
+            st.session_state.pop('wiz_manual_current_question', None)
+            _run_manual_generation_with_overlay(
+                story, st.session_state.get('wiz_manual_num_tests_value'),
+                clarifications=st.session_state.get('wiz_manual_answers')
+            )
+            st.session_state.wiz_manual_substep = 'review'
+            st.rerun()
+
+    if st.button("Cancel and go back", key="wiz_manual_clarify_cancel"):
+        st.session_state.wiz_manual_substep = 'entry'
+        st.rerun()
+
+
+def _manual_proj_feat(story):
+    """Derive minimal project/feature dicts from a manual (not epic-linked)
+    story's Jira key, for reuse with the shared ChromaDB-save and
+    Jira/Xray-push helpers (which expect proj/feat dicts)."""
+    story_id = story.get('id') or story.get('story_key') or ''
+    project_key = story_id.split('-')[0] if '-' in story_id else ''
+    return {'key': project_key}, {'key': None, 'name': None}
+
+
+def _render_manual_review():
+    story = st.session_state.get('wiz_manual_story') or {}
+    if not story.get('id') and story.get('story_key'):
+        # Defensive backfill: sessions started before 'id' was added to the
+        # manual story dict (or any other code path that omits it) would
+        # otherwise hit a KeyError when pushing to Jira, which indexes by 'id'.
+        story['id'] = story['story_key']
+        st.session_state.wiz_manual_story = story
+    tests = st.session_state.get('wiz_manual_tests', [])
+
+    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">Review generated test cases</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="wiz-subtitle">Story: <b>{story.get("title", "")}</b></div>',
+        unsafe_allow_html=True
+    )
+
+    gen_error = st.session_state.get('wiz_manual_gen_error')
+    if gen_error:
+        st.error(f"Could not generate test cases: {gen_error}")
+        if st.button("Back to story entry", key="wiz_manual_review_error_back"):
+            st.session_state.wiz_manual_substep = 'entry'
+            st.rerun()
+        return
+
+    st.markdown(f'<div class="wiz-stat-row">{len(tests)} test case(s) generated</div>', unsafe_allow_html=True)
+
+    import pandas as pd
+    for i, tc in enumerate(tests):
+        with st.container(border=True):
+            head_col, approve_col = st.columns([5, 1.2])
+            with head_col:
+                st.markdown(f'<div class="wiz-card-title">{tc["id"]} &middot; {tc["title"]}</div>', unsafe_allow_html=True)
+            with approve_col:
+                tc["approved"] = st.checkbox("Approve", value=tc.get("approved", True), key=f"manual_tc_approve_{i}")
+
+            with st.expander("Edit details", expanded=False):
+                tc["preconditions"] = st.text_area("Preconditions", tc["preconditions"], key=f"manual_tc_pre_{i}")
+                steps_df = pd.DataFrame(_tc_steps_list(tc))
+                for col in ["Step", "Action", "Data", "Expected Result"]:
+                    if col not in steps_df.columns:
+                        steps_df[col] = ""
+                steps_df = steps_df[["Step", "Action", "Data", "Expected Result"]]
+                edited_df = st.data_editor(
+                    steps_df, key=f"manual_tc_steps_table_{i}", num_rows="dynamic",
+                    use_container_width=True, hide_index=True,
+                )
+                edited_steps = []
+                for step_idx, row in enumerate(edited_df.to_dict("records"), 1):
+                    edited_steps.append({
+                        "Step": row.get("Step") or step_idx,
+                        "Action": row.get("Action", "") or "",
+                        "Data": row.get("Data", "") or "",
+                        "Expected Result": row.get("Expected Result", "") or "",
+                    })
+                tc["steps_raw"] = edited_steps
+                tc["steps"] = "\n".join(f"{s['Step']}. {s['Action']}" for s in edited_steps)
+                tc["test_data"] = "; ".join(s["Data"] for s in edited_steps if s["Data"])
+                tc["expected"] = "\n".join(s["Expected Result"] for s in edited_steps if s["Expected Result"])
+
+    approved_tests = [t for t in tests if t.get("approved", True)]
+    proj, feat = _manual_proj_feat(story)
+
+    st.markdown('<div class="wiz-section-heading">ACTIONS</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="wiz-meta">{len(approved_tests)} of {len(tests)} test cases approved</div>', unsafe_allow_html=True)
+
+    jira_push_result = st.session_state.pop('wiz_jira_push_result', None)
+    if jira_push_result is not None:
+        created = jira_push_result.get('created', [])
+        updated = jira_push_result.get('updated', [])
+        failed = jira_push_result.get('failed', [])
+        test_execution_key = jira_push_result.get('test_execution_key')
+        if created:
+            st.success(f"Created {len(created)} test case(s) in Jira: {', '.join(created)}")
+        if updated:
+            st.success(f"Updated {len(updated)} existing test case(s) in Jira: {', '.join(updated)}")
+        if test_execution_key:
+            st.success(f"Sub Test Execution up to date: {test_execution_key}")
+        if failed:
+            failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
+            st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")
+
+    if st.session_state.get('wiz_show_jira_confirm'):
+        _confirm_push_to_jira_dialog(proj, feat, story, approved_tests)
+
+    back_col, regen_col, export_col, save_col, jira_col = st.columns(5)
+    with back_col:
+        if st.button("Start a new story", use_container_width=True, key="wiz_manual_start_over"):
+            for key in ('wiz_manual_story', 'wiz_manual_tests', 'wiz_manual_gen_error', 'wiz_manual_num_tests_value',
+                        'wiz_manual_qa_history', 'wiz_manual_answers', 'wiz_manual_current_question',
+                        'wiz_manual_reasoning', 'wiz_manual_category'):
+                st.session_state.pop(key, None)
+            st.session_state.wiz_manual_substep = 'entry'
+            st.rerun()
+    with regen_col:
+        if st.button("Regenerate", use_container_width=True, key="wiz_manual_regen"):
+            _run_manual_generation_with_overlay(
+                story, st.session_state.get('wiz_manual_num_tests_value'),
+                clarifications=st.session_state.get('wiz_manual_answers')
+            )
+            st.rerun()
+    with export_col:
+        try:
+            excel_bytes = _build_excel_bytes(approved_tests, story.get('story_key', 'MANUAL'))
+            st.download_button(
+                "Export to Excel",
+                data=excel_bytes,
+                file_name=f"test_cases_{story.get('story_key', 'manual')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                use_container_width=True,
+                disabled=len(approved_tests) == 0,
+                key="wiz_manual_export",
+            )
+        except Exception as e:
+            st.button("Export to Excel", use_container_width=True, disabled=True,
+                       key="wiz_manual_export_disabled", help=f"Export failed: {e}")
+    with save_col:
+        if st.button("Approve & save", type="primary", use_container_width=True, key="wiz_manual_review_save",
+                      disabled=len(approved_tests) == 0):
+            try:
+                with _page_loading_overlay("Saving your test cases..."):
+                    _save_approved_tests_to_chroma(proj, feat, story, approved_tests)
+                    _record_generation_history(story, approved_tests)
+                st.success(f"Saved {len(approved_tests)} test case(s) for {story.get('id', story.get('story_key'))} to ChromaDB.")
+            except Exception as e:
+                st.error(f"Failed to save test case(s): {e}")
+    with jira_col:
+        if st.button("Push to Jira", use_container_width=True, key="wiz_manual_review_push_jira",
+                      disabled=len(approved_tests) == 0):
+            st.session_state.wiz_show_jira_confirm = True
+            st.rerun()
 
 
 def _tc_steps_list(tc):

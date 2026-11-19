@@ -43,3 +43,6 @@ Thumbs.db
 # ChromaDB - Database files
 chroma_db/
 *.sqlite3
+
+# Local user preferences (favorites/recently used projects)
+wizard_user_prefs.json

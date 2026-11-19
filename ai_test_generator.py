@@ -72,7 +72,7 @@ class AITestGenerator:
         information from the user before it can write good test cases.
 
         Always checks for platform/device scope ambiguity (Web, Mobile App,
-        Kiosk, Tablet, ATM, etc.) in addition to other ambiguities.
+        Kiosk, Tablet, etc.) in addition to other ambiguities.
 
         Args:
             new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
@@ -236,22 +236,42 @@ remain. Be selective: only ask about the handful of things that would genuinely 
 what you write. Do not use up questions on anything you can reasonably infer from the
 story, its acceptance criteria, or the similar stories provided.
 
-Good questions are concrete and grounded in THIS specific story - reference the actual
-feature, field, button, role, or scenario named in the story instead of asking generic,
-templated, or boilerplate questions (do NOT default to asking about platform/device
-scope, browsers, or user roles unless the story text itself makes that genuinely
-ambiguous). Examples of realistic, high-value questions:
-- "What should happen if the user submits the form with the Email field left blank?"
-- "Should an admin be able to override this approval step?"
-- "Is the 10-item limit mentioned in the AC a hard cap or a soft warning?"
+STEP 1 - FIND THE GAP: Before deciding on a question, mentally check this story against
+these testing-relevant categories, and identify which ONE category has a genuine,
+materially-impactful gap that is NOT already covered by the story's description,
+acceptance criteria, or previous answers:
+  - functional_behavior: the main flow / happy-path behavior is unclear or incomplete
+  - negative_error: what should happen on invalid input, failures, or error conditions
+    is not specified
+  - boundary_validation: field limits, formats, numeric ranges, or validation rules are
+    not specified
+  - roles_permissions: which roles/users can or cannot perform this action is unclear
+  - integration_dependency: how this interacts with another system, service, or
+    downstream process is unclear
+If every category is already adequately covered by the story content, do not force a
+question - set "needs_more" to false.
+
+STEP 2 - ASK ABOUT THAT GAP ONLY: Good questions are concrete and grounded in THIS
+specific story - reference the actual feature, field, button, role, or scenario named
+in the story instead of asking generic, templated, or boilerplate questions (do NOT
+default to asking about platform/device scope, browsers, or user roles unless the
+story text itself makes that genuinely ambiguous). Examples of realistic, high-value
+questions per category:
+- functional_behavior: "What should happen if the user submits the form with the Email field left blank?"
+- negative_error: "What error message should display if the payment gateway times out?"
+- boundary_validation: "Is the 10-item limit mentioned in the AC a hard cap or a soft warning?"
+- roles_permissions: "Should an admin be able to override this approval step?"
+- integration_dependency: "If the inventory service is unavailable, should the order still be allowed to submit?"
 Avoid vague or generic questions like "What platform is this for?" or "What are the
 edge cases?" unless the story truly gives no clue.
 
 Only ask another question if the ambiguity would actually change what you write and you
 cannot reasonably infer the answer from the story or the answers already given. Do not
-repeat a question already asked. Do not invent questions just to have something to ask.
-As soon as you have enough information (or have asked the most important questions),
-set "needs_more" to false - prefer fewer, sharper questions over using up the full budget.
+repeat a question already asked, and do not ask about a category already covered by a
+previous answer or by the story content. Do not invent questions just to have something
+to ask. As soon as every category is adequately covered (or the most important gaps have
+already been asked about), set "needs_more" to false - prefer fewer, sharper questions
+over using up the full budget.
 
 If you do need another question, keep it SHORT and CLEAR:
 - One single sentence
@@ -260,18 +280,25 @@ If you do need another question, keep it SHORT and CLEAR:
 - A busy reader should be able to read and answer it in a few seconds.
 
 For the question, if there are reasonable discrete choices the user could pick from
-(for example specific values, yes/no, named options mentioned in the story), include
-them as a short "options" list so the user can pick one quickly instead of typing. If
-the question is open-ended and has no sensible fixed choices, leave "options" as an
-empty list.
+(for example specific values, yes/no, named options mentioned in the story, or
+plausible values inferred from similar stories/patterns in this project), include 2-4
+of them as a short "options" list so the user can pick one quickly instead of typing.
+Prefer concrete, realistic options over a generic "Other" - only fall back to leaving
+"options" empty if the question is truly open-ended with no sensible fixed choices.
+
+The "reasoning" you return must explicitly name the category from Step 1 and state the
+concrete test-coverage impact, in the form: "<Category> is unclear - this affects
+whether test cases can cover <specific behavior/scenario>." If "needs_more" is false,
+explain briefly why all categories are already adequately covered instead.
 
 Return ONLY a JSON object in this exact format:
 {{
   "needs_more": true or false,
-  "reasoning": "brief explanation of why another question is (or is not) needed",
+  "category": "functional_behavior" or "negative_error" or "boundary_validation" or "roles_permissions" or "integration_dependency" or null,
+  "reasoning": "brief explanation naming the category and the test-coverage impact (or why no question is needed)",
   "question": {{"question": "question text", "options": ["option 1", "option 2", ...]}}
 }}
-If "needs_more" is false, set "question" to null."""
+If "needs_more" is false, set "category" and "question" to null."""
 
         similar_context = ""
         if similar_stories:
@@ -307,7 +334,7 @@ Acceptance Criteria:
                     {"role": "user", "content": user_prompt}
                 ],
                 temperature=0.1,
-                max_completion_tokens=400,
+                max_completion_tokens=500,
                 response_format={"type": "json_object"}
             )
 
@@ -322,10 +349,14 @@ Acceptance Criteria:
                 options = [o for o in options if isinstance(o, str) and o.strip()]
                 question = {'question': question_obj['question'].strip(), 'options': options}
 
+            category = result.get('category')
+            category = category.strip() if isinstance(category, str) and category.strip() else None
+
             return {
                 'success': True,
                 'needs_more': needs_more and question is not None,
                 'question': question,
+                'category': category if (needs_more and question is not None) else None,
                 'reasoning': result.get('reasoning', '')
             }
 

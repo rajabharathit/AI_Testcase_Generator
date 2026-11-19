@@ -329,7 +329,8 @@ class ChromaTestCaseStorage:
     def store_test_case_with_steps(self, test_key: str, story_key: str, summary: str,
                                    steps: List[Dict], update_existing: bool = False,
                                    title: str = None, project_key: str = None,
-                                   feature_id: str = None, feature_name: str = None) -> Dict:
+                                   feature_id: str = None, feature_name: str = None,
+                                   source: str = "ai_generated") -> Dict:
         """
         Store a single test case with ALL steps as a formatted string in metadata (single row)
 
@@ -343,6 +344,11 @@ class ChromaTestCaseStorage:
             project_key: Optional Jira project key to tag this test case with
             feature_id: Optional feature identifier (e.g. an epic/story key used as feature anchor)
             feature_name: Optional human-readable feature name
+            source: Where this test case originated - "ai_generated" (default, for
+                test cases produced by the AI and approved/saved here) or "xray"
+                (for test cases that already existed in Jira/Xray and were pulled
+                in for context). Used to report how many of a story's stored test
+                cases are AI-generated vs already linked in Jira.
 
         Returns:
             Dictionary with action performed
@@ -415,7 +421,8 @@ class ChromaTestCaseStorage:
             "step_count": str(len(steps)),
             "steps_string": steps_string, # ALL STEPS AS FORMATTED STRING!
             "steps_json": steps_json, # Also keep JSON for programmatic access
-            "stored_at": datetime.now().isoformat()
+            "stored_at": datetime.now().isoformat(),
+            "source": source or "ai_generated",
         }
 
         # Tag with project/feature if provided
@@ -568,7 +575,8 @@ class ChromaTestCaseStorage:
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
                     'steps_string': steps_string, # Formatted string
-                    'steps': steps # Parsed steps list
+                    'steps': steps, # Parsed steps list
+                    'source': metadata.get('source', 'ai_generated'), # 'ai_generated' or 'xray'
                 })
 
         return test_cases
@@ -618,7 +626,8 @@ class ChromaTestCaseStorage:
                     'summary': metadata.get('summary', ''),
                     'step_count': metadata.get('step_count', '0'),
                     'steps_string': steps_string, # Formatted string
-                    'steps': steps # Parsed steps list
+                    'steps': steps, # Parsed steps list
+                    'source': metadata.get('source', 'ai_generated'), # 'ai_generated' or 'xray'
                 }
         except Exception as e:
             print(f"Error getting test case {test_key}: {e}")
