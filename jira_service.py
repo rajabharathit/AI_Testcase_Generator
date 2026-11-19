@@ -830,7 +830,9 @@ class JiraService:
         if not epic_keys_chunk:
             return counts
         keys_list = ", ".join(epic_keys_chunk)
-        jql = f'parent in ({keys_list})'
+        # Only count Story/Bug child issues - excludes Task, Sub-task, Test,
+        # Sub Execution, etc. from the epic's displayed story count.
+        jql = f'parent in ({keys_list}) AND issuetype in (Story, Bug)'
         next_page_token = None
         try:
             while True:
