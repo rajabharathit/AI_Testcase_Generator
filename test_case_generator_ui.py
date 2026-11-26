@@ -118,6 +118,47 @@ def _page_loading_overlay(text):
         placeholder.empty()
 
 
+def _scroll_to_top():
+    """Scrolls the main page viewport back to the top. Used right after
+    Generate/Regenerate, Approve & Save, and Push to Jira complete, so the
+    user lands on the top success-message banner instead of staying
+    scrolled down at the bottom of a long test-case list.
+
+    Tries every known Streamlit scroll-container selector (which one is
+    actually the scrolling element varies by Streamlit version) and retries
+    a few times, since the content can still be re-rendering/growing for a
+    moment right after a rerun.
+    """
+    import streamlit.components.v1 as components
+    components.html(
+        """
+        <script>
+            function wizScrollAppToTop() {
+                var doc = window.parent.document;
+                var selectors = [
+                    '[data-testid="stAppViewContainer"]',
+                    '[data-testid="stMain"]',
+                    'section.main',
+                    '.main',
+                ];
+                selectors.forEach(function (sel) {
+                    var el = doc.querySelector(sel);
+                    if (el) { el.scrollTop = 0; }
+                });
+                doc.documentElement.scrollTop = 0;
+                doc.body.scrollTop = 0;
+                window.parent.scrollTo(0, 0);
+            }
+            wizScrollAppToTop();
+            setTimeout(wizScrollAppToTop, 50);
+            setTimeout(wizScrollAppToTop, 200);
+            setTimeout(wizScrollAppToTop, 500);
+        </script>
+        """,
+        height=1,
+    )
+
+
 def _get_projects():
     """Returns the list of projects to show in the project-level section.
 
@@ -535,25 +576,68 @@ def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, fe
         print(f"[WIZ] Could not fetch Xray tests for story {story_key}: {e}")
         return existing_count
 
+    if not test_keys:
+        return existing_count
+
+    def _fetch_one(test_key):
+        details = xray_client.get_test_details_with_steps(test_key)
+        return test_key, details
+
     stored_count = 0
-    for test_key in test_keys:
-        try:
-            details = xray_client.get_test_details_with_steps(test_key)
-            chroma.store_test_case_with_epic(
-                epic_key=feature_key,
-                source='xray',
-                test_case_key=details.get('key', test_key),
-                story_key=story_key,
-                title=details.get('title', test_key),
-                steps=details.get('steps', []),
-                project_key=project_key,
-                feature_id=feature_key,
-            )
-            stored_count += 1
-        except Exception as e:
-            print(f"[WIZ] Failed to fetch/store Xray test {test_key} for story {story_key}: {e}")
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with ThreadPoolExecutor(max_workers=min(8, len(test_keys))) as executor:
+        futures = {executor.submit(_fetch_one, tk): tk for tk in test_keys}
+        for future in as_completed(futures):
+            test_key = futures[future]
+            try:
+                _, details = future.result()
+                chroma.store_test_case_with_epic(
+                    epic_key=feature_key,
+                    source='xray',
+                    test_case_key=details.get('key', test_key),
+                    story_key=story_key,
+                    title=details.get('title', test_key),
+                    steps=details.get('steps', []),
+                    project_key=project_key,
+                    feature_id=feature_key,
+                )
+                stored_count += 1
+            except Exception as e:
+                print(f"[WIZ] Failed to fetch/store Xray test {test_key} for story {story_key}: {e}")
 
     return stored_count
+
+
+def _ensure_story_tests_synced(feature_key, project_key, story_key):
+    """Lazily fetches/stores any Xray-linked tests for a single story the
+    first time it's actually opened/selected in the Select Story screen,
+    and refreshes that story's cached test counts in
+    `wiz_stories_by_feature`. This replaces doing the Xray lookup for every
+    story in the epic up front, which was the main cause of slow epic/story
+    loads."""
+    if 'wiz_story_tests_synced' not in st.session_state:
+        st.session_state.wiz_story_tests_synced = set()
+    sync_key = (feature_key, story_key)
+    if sync_key in st.session_state.wiz_story_tests_synced:
+        return
+    st.session_state.wiz_story_tests_synced.add(sync_key)
+
+    try:
+        chroma = _get_chroma()
+        xray_client = _get_xray_client()
+        _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, feature_key, project_key)
+        test_cases = chroma.get_test_cases_by_story(story_key)
+        ai_tests, jira_tests = _split_test_counts(test_cases)
+
+        cache = st.session_state.get('wiz_stories_by_feature', {})
+        for s in cache.get(feature_key, []):
+            if s.get('id') == story_key:
+                s['tests'] = len(test_cases)
+                s['ai_tests'] = ai_tests
+                s['jira_tests'] = jira_tests
+                break
+    except Exception as e:
+        print(f"[WIZ] Failed to sync tests for story {story_key}: {e}")
 
 
 def _get_chroma():
@@ -616,19 +700,20 @@ def _get_stories_for_feature(project_key, feature_key):
         # split (e.g. cached by an earlier app version in this same session) -
         # otherwise it would be stuck showing 0/0 until the step is re-entered,
         # even though "synced" was already marked true.
+        # NOTE: This only re-syncs counts already stored in ChromaDB (fast,
+        # local reads) - it deliberately does NOT call out to Xray for every
+        # story here. Xray test-detail fetching for a story is deferred until
+        # that specific story is actually opened/selected (see
+        # `_ensure_story_tests_synced`), so opening the Select Story step
+        # doesn't trigger N Xray lookups up front.
         needs_split_backfill = any('ai_tests' not in s for s in cached_stories)
         if feature_key not in st.session_state.wiz_stories_synced or needs_split_backfill:
             try:
                 chroma = _get_chroma()
-                xray_client = _get_xray_client()
                 for s in cached_stories:
                     story_key = s.get("id", "")
                     if not story_key:
                         continue
-                    if s.get("tests", 0) == 0:
-                        s["tests"] = _fetch_and_store_existing_tests_for_story(
-                            chroma, xray_client, story_key, feature_key, project_key
-                        )
                     try:
                         test_cases = chroma.get_test_cases_by_story(story_key)
                         s["tests"] = len(test_cases)
@@ -643,7 +728,6 @@ def _get_stories_for_feature(project_key, feature_key):
     stories = []
     try:
         chroma = _get_chroma()
-        xray_client = _get_xray_client()
 
         stored_stories = chroma.get_stories_by_epic(feature_key)
         # Treat cache as stale if any story is missing a real status (older
@@ -657,10 +741,9 @@ def _get_stories_for_feature(project_key, feature_key):
         ]
         cache_is_complete = stored_stories and all(s.get('status') for s in stored_stories)
         if cache_is_complete:
-            for s in stored_stories:
-                story_key = s.get('story_key', '')
-                if story_key:
-                    _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, feature_key, project_key)
+            # Xray test-detail fetching for each story is deferred until that
+            # story is actually opened/selected (see `_ensure_story_tests_synced`)
+            # instead of being done for every story in the epic up front.
             stories = [_story_meta_to_ui_dict(s, chroma=chroma) for s in stored_stories]
         else:
             jira_service = st.session_state.get('jira_service')
@@ -705,9 +788,10 @@ def _get_stories_for_feature(project_key, feature_key):
                     )
                     ac_items = _parse_ac_items(acceptance_criteria)
                     ac_list = [item["text"] for item in ac_items]
-                    linked_tests = _fetch_and_store_existing_tests_for_story(
-                        chroma, xray_client, story_key, feature_key, project_key
-                    )
+                    # Xray test-detail fetching for this story is deferred until
+                    # the story is actually opened/selected (see
+                    # `_ensure_story_tests_synced`) - only use whatever is
+                    # already stored in ChromaDB from a previous visit here.
                     ai_tests, jira_tests = 0, 0
                     try:
                         ai_tests, jira_tests = _split_test_counts(
@@ -720,7 +804,7 @@ def _get_stories_for_feature(project_key, feature_key):
                         "title": summary,
                         "status": status,
                         "in_db": True,
-                        "tests": linked_tests,
+                        "tests": ai_tests + jira_tests,
                         "ai_tests": ai_tests,
                         "jira_tests": jira_tests,
                         "ac": ac_list,
@@ -1301,13 +1385,8 @@ def _render_select_feature():
         with st.container(border=True):
             c1, c2, c3, c5 = st.columns([5, 1.7, 1.5, 1.3])
             with c1:
-                db_badge = (
-                    '<span style="color:#16a34a;font-weight:600;" '
-                    'title="This feature\'s stories/test cases are already cached in the local database">&#10003; Already loaded</span>'
-                    if feat.get("in_db") else ""
-                )
                 st.markdown(
-                    f'<div class="wiz-card-title">{feat["key"]} &middot; {feat["name"]} {db_badge}</div>',
+                    f'<div class="wiz-card-title">{feat["key"]} &middot; {feat["name"]}</div>',
                     unsafe_allow_html=True
                 )
             with c2:
@@ -1349,6 +1428,10 @@ def _render_select_story():
         with right:
             if st.button("Check & generate", type="primary", use_container_width=True,
                           disabled=not st.session_state.wiz_story, key="wiz_check_and_generate"):
+                # Xray-linked test info for the selected story is only fetched
+                # now (not when the story was merely selected), so clicking
+                # "Select" on a story stays instant.
+                _ensure_story_tests_synced(feat['key'], proj['key'], st.session_state.wiz_story)
                 sel_story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
                 if not sel_story['in_db']:
                     st.session_state.wiz_dialog = 'fetch_from_jira'
@@ -1395,6 +1478,10 @@ def _render_select_story():
             label = f'{story["id"]} - {story["title"]}'
             if st.button(label, key=f"wiz_story_row_{story['id']}", use_container_width=True,
                          type="primary" if is_selected else "secondary"):
+                # Just update the selection and rerun - no Jira/Xray/ChromaDB
+                # calls here, so the click is reflected in the UI immediately.
+                # Xray-linked test info for this story is fetched lazily,
+                # only when actually needed (Check & generate click).
                 st.session_state.wiz_story = story['id']
                 print(f"Selected story: {story['id']} - {story['title']}")
                 st.rerun()
@@ -1549,6 +1636,7 @@ def _run_generation_with_overlay(proj, feat, story):
 
     st.session_state.wiz_step = 3
     st.session_state.wiz_substep = 'review'
+    st.session_state.wiz_just_generated = True
 
 
 def _render_clarify_questions(proj, feat, story):
@@ -2012,6 +2100,7 @@ def _run_manual_generation_with_overlay(story, num_test_cases, clarifications):
             traceback.print_exc()
             st.session_state.wiz_manual_gen_error = str(e)
             st.session_state.wiz_manual_tests = []
+    st.session_state.wiz_manual_just_generated = True
 
 
 def _render_manual_clarify_questions():
@@ -2159,6 +2248,9 @@ def _render_manual_review():
             st.rerun()
         return
 
+    if st.session_state.pop('wiz_manual_just_generated', False):
+        _scroll_to_top()
+
     st.markdown(f'<div class="wiz-stat-row">{len(tests)} test case(s) generated</div>', unsafe_allow_html=True)
 
     import pandas as pd
@@ -2215,7 +2307,11 @@ def _render_manual_review():
         if failed:
             failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
             st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")
+        if created or updated or test_execution_key:
+            _scroll_to_top()
 
+    if st.session_state.get('wiz_pending_jira_push'):
+        _run_pending_jira_push(proj, feat, story)
     if st.session_state.get('wiz_show_jira_confirm'):
         _confirm_push_to_jira_dialog(proj, feat, story, approved_tests)
 
@@ -2500,21 +2596,85 @@ def _sync_test_execution(xray_client, proj, story, new_test_keys, create_executi
         return None
 
 
+def _render_jira_push_result_banner(jira_push_result):
+    """Renders the Push to Jira success result using the same top success-banner
+    position/style as the "Saved ... to ChromaDB" message (Approve & Save)."""
+    created = jira_push_result.get('created', [])
+    updated = jira_push_result.get('updated', [])
+    failed = jira_push_result.get('failed', [])
+    test_execution_key = jira_push_result.get('test_execution_key')
+
+    lines = []
+    if created:
+        lines.append(f"Created {len(created)} test case(s) in Jira: {', '.join(created)}")
+    if updated:
+        lines.append(f"Updated {len(updated)} existing test case(s) in Jira: {', '.join(updated)}")
+    if test_execution_key:
+        lines.append(f"Sub Test Execution up to date: {test_execution_key}")
+    if lines:
+        banner_html = "<br>".join(lines)
+        st.markdown(
+            f'<div class="wiz-success-banner"><strong>{banner_html}</strong></div>',
+            unsafe_allow_html=True
+        )
+    if failed:
+        failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
+        st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")
+
+
+def _run_pending_jira_push(proj, feat, story):
+    """Runs the deferred Jira/Xray push (stashed by the confirmation dialog)
+    behind the same full-page loading overlay used by "Saving your test
+    cases...", after the confirmation popup has already been closed on a
+    clean rerun."""
+    pending = st.session_state.pop('wiz_pending_jira_push', None)
+    if not pending:
+        return
+    approved_tests = pending["approved_tests"]
+    with _page_loading_overlay(f"Creating {len(approved_tests)} test case(s) in Jira..."):
+        result = _push_approved_tests_to_jira(
+            proj, feat, story, approved_tests,
+            mode=pending["mode"], existing_test_keys=pending["existing_test_keys"],
+            create_execution=pending["create_execution"],
+            existing_sub_exec_key=pending["existing_sub_exec_key"],
+        )
+    st.session_state.wiz_jira_push_result = result
+    st.rerun()
+
+
 @st.dialog("Push test cases to Jira")
 def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
-    xray_client = _get_xray_client()
-    existing_test_keys = []
-    existing_sub_exec_key = None
-    if xray_client is not None:
-        try:
-            existing_test_keys = xray_client.get_tests_for_story(story['id'])
-        except Exception:
+    # The Xray/Jira lookups below are only needed to decide which confirmation
+    # copy to show (and are the reason this popup used to feel slow to open).
+    # They're cached per-story in session_state so the popup opens instantly
+    # on the first render (showing a brief inline spinner) and doesn't redo
+    # the network calls on every later rerun of this dialog (e.g. toggling
+    # the "create sub test execution" radio button).
+    cache_key = 'wiz_jira_confirm_lookup'
+    cached = st.session_state.get(cache_key)
+    if cached is not None and cached.get('story_id') == story['id']:
+        existing_test_keys = cached['existing_test_keys']
+        existing_sub_exec_key = cached['existing_sub_exec_key']
+    else:
+        with st.spinner("Checking Jira/Xray for existing test cases..."):
+            xray_client = _get_xray_client()
             existing_test_keys = []
-        try:
-            from jira_service import JiraService
-            existing_sub_exec_key = JiraService().get_sub_test_execution_key(story['id'])
-        except Exception:
             existing_sub_exec_key = None
+            if xray_client is not None:
+                try:
+                    existing_test_keys = xray_client.get_tests_for_story(story['id'])
+                except Exception:
+                    existing_test_keys = []
+                try:
+                    from jira_service import JiraService
+                    existing_sub_exec_key = JiraService().get_sub_test_execution_key(story['id'])
+                except Exception:
+                    existing_sub_exec_key = None
+        st.session_state[cache_key] = {
+            'story_id': story['id'],
+            'existing_test_keys': existing_test_keys,
+            'existing_sub_exec_key': existing_sub_exec_key,
+        }
 
     # Only ask about creating a sub test execution task when the story does
     # not already have one. If it already has one, it's always kept in sync
@@ -2551,17 +2711,21 @@ def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
         with cancel_col:
             if st.button("Cancel", use_container_width=True, key="wiz_jira_push_cancel"):
                 st.session_state.wiz_show_jira_confirm = False
+                st.session_state.pop(cache_key, None)
                 st.rerun()
         with confirm_col:
             if st.button("Yes, push to Jira", type="primary", use_container_width=True, key="wiz_jira_push_confirm"):
-                with _page_loading_overlay(f"Creating {len(approved_tests)} test case(s) in Jira..."):
-                    result = _push_approved_tests_to_jira(
-                        proj, feat, story, approved_tests, mode="add",
-                        create_execution=create_execution,
-                        existing_sub_exec_key=existing_sub_exec_key,
-                    )
-                st.session_state.wiz_jira_push_result = result
+                # Close the confirmation popup immediately and defer the actual
+                # Jira/Xray push to a clean rerun, so the full-page loading
+                # overlay shows cleanly instead of behind the lingering dialog
+                # (same pattern used for "Check & generate").
                 st.session_state.wiz_show_jira_confirm = False
+                st.session_state.pop(cache_key, None)
+                st.session_state.wiz_pending_jira_push = {
+                    "approved_tests": approved_tests, "mode": "add",
+                    "existing_test_keys": None, "create_execution": create_execution,
+                    "existing_sub_exec_key": existing_sub_exec_key,
+                }
                 st.rerun()
         return
 
@@ -2593,18 +2757,19 @@ def _confirm_push_to_jira_dialog(proj, feat, story, approved_tests):
     with cancel_col:
         if st.button("Cancel", use_container_width=True, key="wiz_jira_push_cancel_existing"):
             st.session_state.wiz_show_jira_confirm = False
+            st.session_state.pop(cache_key, None)
             st.rerun()
     with confirm_col:
         if st.button("Confirm", type="primary", use_container_width=True, key="wiz_jira_push_confirm_existing"):
-            with _page_loading_overlay(f"Updating Jira for {len(approved_tests)} test case(s)..."):
-                result = _push_approved_tests_to_jira(
-                    proj, feat, story, approved_tests,
-                    mode=choice, existing_test_keys=existing_test_keys,
-                    create_execution=create_execution,
-                    existing_sub_exec_key=existing_sub_exec_key,
-                )
-            st.session_state.wiz_jira_push_result = result
+            # Close the confirmation popup immediately and defer the actual
+            # Jira/Xray push to a clean rerun (same pattern as above).
             st.session_state.wiz_show_jira_confirm = False
+            st.session_state.pop(cache_key, None)
+            st.session_state.wiz_pending_jira_push = {
+                "approved_tests": approved_tests, "mode": choice,
+                "existing_test_keys": existing_test_keys, "create_execution": create_execution,
+                "existing_sub_exec_key": existing_sub_exec_key,
+            }
             st.rerun()
 
 
@@ -2657,12 +2822,22 @@ def _render_review_test_cases():
     _render_stepper(3)
     _selector_pill_row()
 
+    jira_push_result = st.session_state.pop('wiz_jira_push_result', None)
     save_msg = st.session_state.get('wiz_save_success_msg')
-    if save_msg and st.session_state.get('wiz_save_success_story') == story['id']:
+    if jira_push_result is not None:
+        # A just-completed Push to Jira is always the most recent action, so
+        # it takes priority over a stale "Saved ... to ChromaDB" message left
+        # over from an earlier Approve & Save on this same story.
+        st.session_state.pop('wiz_save_success_msg', None)
+        st.session_state.pop('wiz_save_success_story', None)
+        _render_jira_push_result_banner(jira_push_result)
+        _scroll_to_top()
+    elif save_msg and st.session_state.get('wiz_save_success_story') == story['id']:
         st.markdown(
             f'<div class="wiz-success-banner"><strong>{save_msg}</strong></div>',
             unsafe_allow_html=True
         )
+        _scroll_to_top()
     else:
         st.markdown(
             '<div class="wiz-success-banner">Test cases generated successfully. Review the details below before saving.</div>',
@@ -2718,22 +2893,9 @@ def _render_review_test_cases():
 
     st.markdown('<div class="wiz-section-heading">ACTIONS</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="wiz-meta">{len(approved_tests)} of {len(st.session_state.wiz_tests)} test cases approved</div>', unsafe_allow_html=True)
-    jira_push_result = st.session_state.pop('wiz_jira_push_result', None)
-    if jira_push_result is not None:
-        created = jira_push_result.get('created', [])
-        updated = jira_push_result.get('updated', [])
-        failed = jira_push_result.get('failed', [])
-        test_execution_key = jira_push_result.get('test_execution_key')
-        if created:
-            st.success(f"Created {len(created)} test case(s) in Jira: {', '.join(created)}")
-        if updated:
-            st.success(f"Updated {len(updated)} existing test case(s) in Jira: {', '.join(updated)}")
-        if test_execution_key:
-            st.success(f"Sub Test Execution up to date: {test_execution_key}")
-        if failed:
-            failed_lines = "\n".join(f"- {title or '(untitled)'}: {err}" for title, err in failed)
-            st.error(f"Failed to push {len(failed)} test case(s) to Jira:\n{failed_lines}")
 
+    if st.session_state.get('wiz_pending_jira_push'):
+        _run_pending_jira_push(proj, feat, story)
     if st.session_state.get('wiz_show_jira_confirm'):
         _confirm_push_to_jira_dialog(proj, feat, story, approved_tests)
 
