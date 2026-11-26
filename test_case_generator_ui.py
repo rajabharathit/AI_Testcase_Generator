@@ -8,6 +8,7 @@ NOTE: This screen currently uses static mock data only. Backend wiring
 import json
 import os
 import re
+import time
 from contextlib import contextmanager
 from datetime import datetime
 import streamlit as st
@@ -112,6 +113,13 @@ def _page_loading_overlay(text):
         """,
         unsafe_allow_html=True,
     )
+    # Force the overlay markup to actually be sent to the browser before the
+    # (synchronous, blocking) work inside the `with` block runs. Without this,
+    # Streamlit can batch the pending delta together with everything the
+    # wrapped block produces and only flush it once the block finishes -
+    # so the overlay never visibly appears, it just looks like the page
+    # hangs until the result shows up.
+    time.sleep(0.05)
     try:
         yield
     finally:
@@ -1127,8 +1135,8 @@ def display_test_case_generator_wizard():
         elif step == 1:
             _render_select_feature()
         elif step == 2:
-            if st.session_state.wiz_substep == 'clarify':
-                _render_clarify_questions(*_current_story())
+            if st.session_state.wiz_substep == 'confidence':
+                _render_confidence_gate(*_current_story())
             else:
                 _render_select_story()
         else:
@@ -1555,12 +1563,24 @@ def _render_select_story():
 
 
 # A story is treated as "low context" when its description and acceptance
-# criteria are both too thin to reliably infer behavior from - in that case
-# the wizard asks the user a few clarifying questions before generating,
-# instead of letting the AI guess at missing details.
+# criteria are both too thin to reliably infer behavior from. This is only
+# used for display context; every story (low-context or not) now goes
+# through the confidence gate below.
 LOW_CONTEXT_MIN_DESCRIPTION_WORDS = 15
 LOW_CONTEXT_MIN_AC_WORDS = 10
 MAX_CLARIFYING_QUESTIONS = 3
+
+# Confidence-score gate shown before generation for EVERY story: an AI
+# assessment of how completely the story (+ any clarification answers) covers
+# the 5 testing-relevant categories.
+#   - At/above CONFIDENCE_AUTO_THRESHOLD: generate automatically, showing the
+#     confidence score.
+#   - Below it: show the score and ask the user to answer all the clarifying
+#     questions at once, then re-check confidence. This repeats for up to
+#     MAX_CONFIDENCE_ROUNDS rounds, after which test cases are generated
+#     regardless of the score.
+CONFIDENCE_AUTO_THRESHOLD = 90
+MAX_CONFIDENCE_ROUNDS = 2
 
 # Human-readable labels for the testing-relevant gap categories the AI tags
 # each clarifying question with, shown as a small badge above the question so
@@ -1586,6 +1606,14 @@ def _is_low_context_story(story) -> bool:
     )
 
 
+_CONFIDENCE_STATE_KEYS = (
+    'wiz_clarify_story', 'wiz_confidence_done_for', 'wiz_clarify_qa_history',
+    'wiz_clarify_answers', 'wiz_confidence_round', 'wiz_confidence_questions',
+    'wiz_confidence_questions_round', 'wiz_confidence_result', 'wiz_confidence_for',
+    'wiz_confidence_result_round',
+)
+
+
 def _run_generation_with_overlay(proj, feat, story):
     """Runs AI test case generation synchronously behind a full-page spinner
     overlay, then lands directly on the review screen.
@@ -1593,26 +1621,29 @@ def _run_generation_with_overlay(proj, feat, story):
     Replaces the old step-by-step animated "generating" progress screen with
     a single simple page-spinner loading state.
 
-    If the story is low on context (thin description/AC) and clarifying
-    questions haven't been collected yet for it, this instead routes to the
-    clarifying-questions screen (`_render_clarify_questions`) and defers
-    generation until the user answers (or skips) them.
+    Every story first goes through the confidence gate (`_render_confidence_gate`),
+    which checks the AI confidence score and - if it's below
+    CONFIDENCE_AUTO_THRESHOLD - asks all clarifying questions at once, up to
+    MAX_CONFIDENCE_ROUNDS times, before generation is allowed to proceed.
     """
-    clarify_ready_for = st.session_state.get('wiz_clarify_ready_for')
+    confidence_done_for = st.session_state.get('wiz_confidence_done_for')
 
-    if clarify_ready_for != story['id'] and _is_low_context_story(story):
-        # Kick off (or continue) the clarifying-questions flow instead of
+    if confidence_done_for != story['id']:
+        # Kick off (or continue) the confidence-gate flow instead of
         # generating immediately.
         st.session_state.wiz_clarify_story = story['id']
         st.session_state.wiz_clarify_qa_history = []
         st.session_state.wiz_clarify_answers = {}
-        st.session_state.pop('wiz_clarify_current_question', None)
-        st.session_state.pop('wiz_clarify_reasoning', None)
-        st.session_state.pop('wiz_clarify_category', None)
-        st.session_state.wiz_substep = 'clarify'
+        st.session_state.wiz_confidence_round = 0
+        st.session_state.pop('wiz_confidence_questions', None)
+        st.session_state.pop('wiz_confidence_questions_round', None)
+        st.session_state.pop('wiz_confidence_result', None)
+        st.session_state.pop('wiz_confidence_for', None)
+        st.session_state.pop('wiz_confidence_result_round', None)
+        st.session_state.wiz_substep = 'confidence'
         return
 
-    clarifications = st.session_state.get('wiz_clarify_answers') if clarify_ready_for == story['id'] else None
+    clarifications = st.session_state.get('wiz_clarify_answers')
 
     with _page_loading_overlay("Generating your test cases... this usually takes less than a minute."):
         try:
@@ -1626,12 +1657,10 @@ def _run_generation_with_overlay(proj, feat, story):
             traceback.print_exc()
             st.session_state.wiz_gen_error = str(e)
 
-    # Clear clarify state now that generation has run, so a future
+    # Clear confidence-gate state now that generation has run, so a future
     # "Regenerate" on a different (or the same, re-edited) story re-evaluates
-    # low-context detection from scratch.
-    for key in ('wiz_clarify_story', 'wiz_clarify_ready_for', 'wiz_clarify_qa_history',
-                'wiz_clarify_current_question', 'wiz_clarify_reasoning', 'wiz_clarify_category',
-                'wiz_clarify_answers'):
+    # confidence from scratch.
+    for key in _CONFIDENCE_STATE_KEYS:
         st.session_state.pop(key, None)
 
     st.session_state.wiz_step = 3
@@ -1639,21 +1668,18 @@ def _run_generation_with_overlay(proj, feat, story):
     st.session_state.wiz_just_generated = True
 
 
-def _render_clarify_questions(proj, feat, story):
-    """Asks the user 1-3 clarifying questions (one at a time) before
-    generating test cases for a low-context story. Mirrors the clarifying-
-    questions flow already used in app.py, reusing
-    AITestGenerator.generate_next_clarifying_question.
+def _render_confidence_gate(proj, feat, story):
+    """Checks the AI confidence score for every story before generation.
+
+      - At/above CONFIDENCE_AUTO_THRESHOLD: generates automatically, showing
+        the confidence score.
+      - Below it: shows the confidence score and asks ALL clarifying
+        questions at once (no per-question limit). After the user submits
+        answers, confidence is re-checked. This repeats for up to
+        MAX_CONFIDENCE_ROUNDS rounds, after which test cases are generated
+        regardless of the score.
     """
     from ai_test_generator import AITestGenerator
-
-    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
-    st.markdown('<div class="wiz-title">A few quick questions first</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="wiz-subtitle">This story has limited description/acceptance criteria. '
-        'Answering a couple of questions helps generate more accurate test cases.</div>',
-        unsafe_allow_html=True
-    )
 
     new_story = {
         'story_key': story['id'],
@@ -1661,94 +1687,233 @@ def _render_clarify_questions(proj, feat, story):
         'description': story.get('description', ''),
         'acceptance_criteria': "\n".join(story.get('ac', [])),
     }
+    qa_history = st.session_state.get('wiz_clarify_qa_history', [])
+    round_num = st.session_state.get('wiz_confidence_round', 0)
 
-    qa_history = st.session_state.setdefault('wiz_clarify_qa_history', [])
+    if (st.session_state.get('wiz_confidence_for') != story['id']
+            or st.session_state.get('wiz_confidence_result_round') != round_num):
+        with _page_loading_overlay("Checking confidence..."):
+            from chroma_storage import ChromaTestCaseStorage
 
-    if 'wiz_clarify_current_question' not in st.session_state:
-        clarifier = AITestGenerator()
-        with st.spinner("Checking if anything needs clarification before generating..."):
-            next_q_result = clarifier.generate_next_clarifying_question(
-                new_story, None, qa_history, max_questions=MAX_CLARIFYING_QUESTIONS
-            )
-        if next_q_result.get('success') and next_q_result.get('needs_more') and next_q_result.get('question'):
-            st.session_state.wiz_clarify_current_question = next_q_result['question']
-            st.session_state.wiz_clarify_reasoning = next_q_result.get('reasoning', '')
-            st.session_state.wiz_clarify_category = next_q_result.get('category')
-        else:
-            st.session_state.wiz_clarify_current_question = None
+            chroma = ChromaTestCaseStorage()
+            try:
+                epic_stories = [
+                    s for s in (chroma.get_stories_by_epic(feat['key']) or [])
+                    if s.get('story_key') != story['id']
+                ]
+            except Exception as e:
+                print(f"[WIZ-CONFIDENCE] get_stories_by_epic failed: {e}")
+                epic_stories = []
+            try:
+                epic_tests = chroma.get_test_cases_by_epic(feat['key']) or []
+            except Exception as e:
+                print(f"[WIZ-CONFIDENCE] get_test_cases_by_epic failed: {e}")
+                epic_tests = []
 
-    question_item = st.session_state.get('wiz_clarify_current_question')
+            assessor = AITestGenerator()
+            result = assessor.assess_story_confidence(new_story, qa_history, epic_stories, epic_tests)
+        st.session_state.wiz_confidence_result = result
+        st.session_state.wiz_confidence_for = story['id']
+        st.session_state.wiz_confidence_result_round = round_num
 
-    if not question_item:
-        # No more questions needed (or the AI check failed) - proceed to generation.
-        st.session_state.wiz_clarify_ready_for = story['id']
+    result = st.session_state.get('wiz_confidence_result') or {}
+
+    if not result.get('success'):
+        # Assessment itself failed - fail open rather than blocking the user.
+        st.session_state.wiz_confidence_done_for = story['id']
         st.session_state.wiz_substep = 'generating'
         _run_generation_with_overlay(proj, feat, story)
         st.rerun()
         return
 
-    q_idx = len(qa_history)
-    question_text = question_item.get('question', '')
-    options = [o for o in (question_item.get('options') or []) if o.strip().lower() not in ('other', 'others')]
+    overall = result.get('overall_confidence', 0)
+    missing_details = result.get('missing_details') or []
 
-    with st.container(border=True):
-        category_label = _CLARIFY_CATEGORY_LABELS.get(st.session_state.get('wiz_clarify_category'))
-        if category_label:
-            st.markdown(f'<span class="wiz-badge badge-grey">{category_label}</span>', unsafe_allow_html=True)
-        if st.session_state.get('wiz_clarify_reasoning'):
-            st.caption(st.session_state.wiz_clarify_reasoning)
-        st.caption(f"Question {q_idx + 1} of up to {MAX_CLARIFYING_QUESTIONS}")
-        st.markdown(f"**{question_text}**")
+    st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
+    st.markdown('<div class="wiz-title">Confidence check</div>', unsafe_allow_html=True)
+    st.progress(min(max(overall, 0), 100) / 100)
+    st.caption(f"Confidence: {overall}%")
 
-        checked_options = []
-        with st.form(f"wiz_clarify_form_{q_idx}"):
-            if options:
-                st.caption("Check all that apply, or type your own answer below")
-                for opt_i, opt in enumerate(options):
-                    if st.checkbox(opt, key=f"wiz_clarify_opt_{q_idx}_{opt_i}"):
-                        checked_options.append(opt)
-            answer = st.text_input(
-                "Your own answer (optional)" if options else "Your answer",
-                key=f"wiz_clarify_input_{q_idx}"
+    reached_round_cap = round_num >= MAX_CONFIDENCE_ROUNDS
+
+    if overall >= CONFIDENCE_AUTO_THRESHOLD:
+        st.success(f"Confidence is {overall}% - generating test cases...")
+        st.session_state.wiz_confidence_done_for = story['id']
+        st.session_state.wiz_substep = 'generating'
+        _run_generation_with_overlay(proj, feat, story)
+        st.rerun()
+        return
+
+    if reached_round_cap:
+        if missing_details:
+            st.markdown(
+                " ".join(f'<span class="wiz-badge badge-grey">{lbl}</span>' for lbl in missing_details),
+                unsafe_allow_html=True
             )
+        if result.get('reasoning'):
+            st.caption(result['reasoning'])
+        st.info(
+            f"Reached the maximum of {MAX_CONFIDENCE_ROUNDS} question rounds - "
+            f"confidence is {overall}%. Would you like to generate the test cases now?"
+        )
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Generate test cases", type="primary", use_container_width=True, key="wiz_conf_cap_generate"):
+                st.session_state.wiz_confidence_done_for = story['id']
+                st.session_state.wiz_substep = 'generating'
+                _run_generation_with_overlay(proj, feat, story)
+                st.rerun()
+        with col2:
+            if st.button("Cancel and go back to story", use_container_width=True, key="wiz_confidence_cancel_cap"):
+                for key in _CONFIDENCE_STATE_KEYS:
+                    st.session_state.pop(key, None)
+                st.session_state.wiz_substep = 'generating'
+                st.rerun()
+        return
 
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                next_clicked = st.form_submit_button("Next", type="primary", use_container_width=True)
-            with col2:
-                skip_clicked = st.form_submit_button("Skip this question", use_container_width=True)
-            with col3:
-                skip_all_clicked = st.form_submit_button("Skip all & generate", use_container_width=True)
+    if missing_details:
+        st.markdown(
+            " ".join(f'<span class="wiz-badge badge-grey">{lbl}</span>' for lbl in missing_details),
+            unsafe_allow_html=True
+        )
+    if result.get('reasoning'):
+        st.caption(result['reasoning'])
 
-        if next_clicked:
+    st.warning(
+        f"Confidence is {overall}% (below {CONFIDENCE_AUTO_THRESHOLD}%). "
+        f"Answer the questions below to improve it. Round {round_num + 1} of {MAX_CONFIDENCE_ROUNDS}."
+    )
+
+    if (st.session_state.get('wiz_confidence_questions_round') != round_num
+            or 'wiz_confidence_questions' not in st.session_state):
+        spinner_text = (
+            "Analyzing the story, epic history, and test cases to find what's missing..."
+            if round_num == 0 else
+            "Analyzing the story, epic history, and your previous answers to find what's still missing..."
+        )
+        with _page_loading_overlay(spinner_text):
+            from chroma_storage import ChromaTestCaseStorage
+
+            chroma = ChromaTestCaseStorage()
+            try:
+                epic_stories = [
+                    s for s in (chroma.get_stories_by_epic(feat['key']) or [])
+                    if s.get('story_key') != story['id']
+                ]
+            except Exception as e:
+                print(f"[WIZ-CONFIDENCE] get_stories_by_epic failed: {e}")
+                epic_stories = []
+            try:
+                epic_tests = chroma.get_test_cases_by_epic(feat['key']) or []
+            except Exception as e:
+                print(f"[WIZ-CONFIDENCE] get_test_cases_by_epic failed: {e}")
+                epic_tests = []
+
+            clarifier = AITestGenerator()
+            all_q_result = clarifier.generate_all_clarifying_questions(
+                new_story, epic_stories, epic_tests, previous_qa=qa_history or None,
+                missing_details=missing_details or None
+            )
+        if not all_q_result.get('success'):
+            print(f"[WIZ-CONFIDENCE] generate_all_clarifying_questions failed: {all_q_result.get('error')}")
+        st.session_state.wiz_confidence_questions = all_q_result.get('questions', []) if all_q_result.get('success') else []
+        st.session_state.wiz_confidence_questions_failed = not all_q_result.get('success')
+        st.session_state.wiz_confidence_questions_error = all_q_result.get('error', '') if not all_q_result.get('success') else ''
+        st.session_state.wiz_confidence_questions_round = round_num
+
+    questions = st.session_state.get('wiz_confidence_questions') or []
+
+    if st.session_state.get('wiz_confidence_questions_failed'):
+        err = st.session_state.get('wiz_confidence_questions_error') or 'Unknown error'
+        st.error(f"Couldn't generate clarifying questions (AI call failed: {err}). Please retry.")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Retry", type="primary", key="wiz_conf_questions_retry"):
+                st.session_state.pop('wiz_confidence_questions', None)
+                st.session_state.pop('wiz_confidence_questions_round', None)
+                st.rerun()
+        with col2:
+            if st.button("Generate test cases anyway", key="wiz_conf_questions_fail_generate"):
+                st.session_state.wiz_confidence_done_for = story['id']
+                st.session_state.wiz_substep = 'generating'
+                _run_generation_with_overlay(proj, feat, story)
+                st.rerun()
+        return
+
+    if not questions:
+        # No further gaps the AI can turn into a question - nothing more to
+        # ask. Show the score and let the user trigger generation themselves.
+        st.info(f"No more clarifying questions - confidence is {overall}%. You can generate the test cases now.")
+        if st.button("Generate test cases", type="primary", key="wiz_conf_no_more_questions_generate"):
+            st.session_state.wiz_confidence_done_for = story['id']
+            st.session_state.wiz_substep = 'generating'
+            _run_generation_with_overlay(proj, feat, story)
+            st.rerun()
+        if st.button("Cancel and go back to story", key="wiz_confidence_cancel_no_q"):
+            for key in _CONFIDENCE_STATE_KEYS:
+                st.session_state.pop(key, None)
+            st.session_state.wiz_substep = 'generating'
+            st.rerun()
+        return
+
+    with st.form(f"wiz_confidence_bulk_form_{round_num}"):
+        answers_by_idx = {}
+        for idx, question_item in enumerate(questions):
+            question_text = question_item.get('question', '')
+            options = [o for o in (question_item.get('options') or []) if o.strip().lower() not in ('other', 'others')]
+
+            with st.container(border=True):
+                if question_item.get('reasoning'):
+                    st.caption(question_item['reasoning'])
+                st.markdown(f"**{idx + 1}. {question_text}**")
+
+                checked_options = []
+                if options:
+                    st.caption("Check all that apply, or type your own answer below")
+                    for opt_i, opt in enumerate(options):
+                        if st.checkbox(opt, key=f"wiz_conf_bulk_opt_{round_num}_{idx}_{opt_i}"):
+                            checked_options.append(opt)
+                answer = st.text_input(
+                    "Your own answer (optional)" if options else "Your answer",
+                    key=f"wiz_conf_bulk_input_{round_num}_{idx}"
+                )
+                answers_by_idx[idx] = (question_text, checked_options, answer)
+
+        col1, col2 = st.columns(2)
+        with col1:
+            submit_clicked = st.form_submit_button(
+                "Submit answers & re-check confidence", type="primary", use_container_width=True
+            )
+        with col2:
+            skip_all_clicked = st.form_submit_button("Skip & generate now", use_container_width=True)
+
+    if submit_clicked:
+        new_qa = []
+        for idx, (question_text, checked_options, answer) in answers_by_idx.items():
             parts = []
             if checked_options:
                 parts.append(", ".join(checked_options))
             if answer and answer.strip():
                 parts.append(answer.strip())
             final_answer = "; ".join(parts) if parts else ""
-            if final_answer:
-                st.session_state.wiz_clarify_answers[question_text] = final_answer
-            qa_history.append({'question': question_text, 'answer': final_answer})
-            st.session_state.pop('wiz_clarify_current_question', None)
-            st.rerun()
+            new_qa.append({'question': question_text, 'answer': final_answer})
+        st.session_state.wiz_clarify_qa_history = qa_history + new_qa
+        clarify_answers = dict(st.session_state.get('wiz_clarify_answers') or {})
+        for item in new_qa:
+            if item['answer']:
+                clarify_answers[item['question']] = item['answer']
+        st.session_state.wiz_clarify_answers = clarify_answers
+        st.session_state.wiz_confidence_round = round_num + 1
+        st.rerun()
 
-        if skip_clicked:
-            qa_history.append({'question': question_text, 'answer': ''})
-            st.session_state.pop('wiz_clarify_current_question', None)
-            st.rerun()
+    if skip_all_clicked:
+        st.session_state.wiz_confidence_done_for = story['id']
+        st.session_state.wiz_substep = 'generating'
+        _run_generation_with_overlay(proj, feat, story)
+        st.rerun()
 
-        if skip_all_clicked:
-            st.session_state.pop('wiz_clarify_current_question', None)
-            st.session_state.wiz_clarify_ready_for = story['id']
-            st.session_state.wiz_substep = 'generating'
-            _run_generation_with_overlay(proj, feat, story)
-            st.rerun()
-
-    if st.button("Cancel and go back to story", key="wiz_clarify_cancel"):
-        for key in ('wiz_clarify_story', 'wiz_clarify_ready_for', 'wiz_clarify_qa_history',
-                    'wiz_clarify_current_question', 'wiz_clarify_reasoning', 'wiz_clarify_category',
-                    'wiz_clarify_answers'):
+    if st.button("Cancel and go back to story", key="wiz_confidence_cancel"):
+        for key in _CONFIDENCE_STATE_KEYS:
             st.session_state.pop(key, None)
         st.session_state.wiz_substep = 'generating'
         st.rerun()

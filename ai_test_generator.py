@@ -369,6 +369,442 @@ Acceptance Criteria:
                 'error': str(e)
             }
 
+    def generate_all_clarifying_questions(self,
+                                           new_story: Dict,
+                                           similar_stories: Optional[List[Dict]] = None,
+                                           similar_test_cases: Optional[List[Dict]] = None,
+                                           previous_qa: Optional[List[Dict]] = None,
+                                           missing_details: Optional[List[str]] = None) -> Dict:
+        """
+        Ask the AI, in a single pass, to analyze this story AGAINST the other
+        stories (and their test cases) already done in the same epic, and
+        return every clarifying question whose answer would most increase the
+        story's testing-confidence score - all at once, rather than iterating
+        one question at a time. There is no fixed count or one-per-category
+        cap: the AI decides how many questions are actually needed (could be
+        1, could be several for the same category) based on what similar
+        stories in this epic typically needed to be unambiguous.
+
+        Args:
+            new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
+            similar_stories: Other stories from the same epic/feature, used so the AI can see
+                            the level of detail and typical patterns (roles, validation rules,
+                            integration points, etc.) already established in this epic.
+            similar_test_cases: Test cases already written for this epic's other stories, used so
+                            the AI can see what was actually tested for similar stories - a strong
+                            signal of what information this story is still missing.
+            previous_qa: Clarifying questions already asked (and answered) for this story in
+                            earlier rounds, as [{'question': str, 'answer': str}, ...]. Used so a
+                            second/third round only asks about gaps that are STILL missing after
+                            those answers, instead of repeating what's already been resolved.
+            missing_details: The concrete gaps already identified by assess_story_confidence's
+                            'missing_details' for this story. When provided, these are the gaps
+                            that MUST be turned into questions (one or more per item), so the
+                            questions generated here line up with the confidence score shown to
+                            the user instead of being independently (and inconsistently) judged.
+
+        Returns:
+            Dictionary:
+            {
+                'success': bool,
+                'questions': [
+                    {'category': str, 'question': str, 'options': List[str], 'reasoning': str},
+                    ...
+                ],
+                'error': str (only if success is False)
+            }
+        """
+        system_prompt = """You are an expert QA Engineer preparing to write test cases for a real user story.
+
+The story currently has too little detail to write complete, unambiguous test cases. Your job
+is to return the clarifying questions whose answers would most raise this story's testing-
+confidence score, all at once (not one at a time). A user has to sit down and answer all of
+these in one go, so keep the SET AS SMALL AS POSSIBLE while still closing the real gaps -
+merge closely related gaps into a single question wherever they can share one answer, and never
+ask two separate questions about the same underlying topic. There is no fixed set of topics or
+categories to cover - ask whatever genuinely needs clarifying for THIS specific story, and
+nothing else. Do not force questions into predefined buckets (e.g. do not mechanically generate
+one question each for "functional", "negative", "boundary", "roles", "integration" etc.).
+
+IMPORTANT - ask from a TESTING point of view, not a development/implementation point of view.
+A tester needs to know WHAT behavior, condition, or outcome to verify - not HOW the feature is
+built internally. Do NOT ask about implementation/engineering details such as exact analytics or
+tracking payload fields, internal data sources, specific UI animation/spinner mechanics, or
+backend/API internals - those don't change what a tester checks and aren't genuine testing gaps.
+Every question should read like something a QA engineer would ask to know what to verify, e.g.
+"What should happen if no promotions are available?" or "Can more than one role access this
+screen?" - not an engineering clarification like "what fields should the tracking event include?".
+
+Prioritize ruthlessly by impact: only ask about gaps that would each block multiple test cases
+or resolve major ambiguity in what needs to be verified. Skip minor, cosmetic, or "nice to know"
+details that a reasonable tester could assume without materially risking an incorrect test case -
+those should simply be left out rather than turned into a question.
+
+This is a ONE-SHOT opportunity to get the story ready for testing - there is no benefit to holding
+a genuinely useful testing question back for "later". Ask the normal, sensible questions whose
+answers are needed to confidently write complete test steps and expected results for the main
+flow, the important variations, and the key success/failure conditions - the aim is for a
+reasonable, practical set of answers to be enough to write solid test cases, NOT to interrogate
+every possible nuance or chase an exact score. If a normal, moderate set of questions is already
+enough to write accurate test cases, stop there - do not keep digging for more depth than a
+tester would realistically need.
+
+Use the OTHER STORIES FROM THIS EPIC and their TEST CASES (provided below, if any) as context
+for what level of detail is normal in this epic, and to infer established conventions - but the
+questions themselves must come from a genuine read of THIS story's own content (title,
+description, acceptance criteria), not from a generic checklist. If a detail was already
+established as a project-wide convention in those similar stories/tests, do not ask about it
+again.
+
+ALSO check whether the title promises something the description/acceptance criteria never
+actually explain (a feature, action, role, or outcome named in the title but not covered in the
+description/AC). If so, ask a question to close that gap - e.g. if the title is "Bulk export of
+reports" but the description only talks about exporting a single report, ask what bulk export
+should actually do. Do not ask this if the title is just a short, generic label of what the
+description/AC already fully explain.
+
+Before writing each question, ask yourself: "If I didn't know the answer to this, could I not
+write a correct test case verifying this story's behavior?" Only include questions that pass
+that test, AND that a tester (not a developer) would actually need answered. Do not ask about
+anything that is already clear from the story text, already covered by an established epic
+convention, or that is a generic/boilerplate/implementation-only concern not actually raised by
+this story.
+
+If a list of CONFIRMED MISSING DETAILS is provided below, those are the exact gaps a separate
+confidence review identified as currently holding the score down for this exact story - make sure
+every one of them is actually addressed by a question (merge genuinely related ones into a single
+question, but never drop a real testing gap just to keep the list short). Each question should be
+a plain, NORMAL, single-focus question - not deep, multi-part, or exhaustively detailed - but it
+must be specific enough that a direct answer fully removes that ambiguity, not just partially
+touches it. Do NOT copy their wording verbatim: those gap descriptions are often compound (listing
+several related things at once, e.g. "time window, status flags, eligibility rules") - distill
+each into the single most important, simply-worded question rather than cramming the whole
+compound description into one long question, and merge overlapping ones together instead of
+asking about each separately. The goal is that once all questions here are answered, combined
+with what's already known, the story should be genuinely ready for testing - not just slightly
+improved.
+
+If PREVIOUSLY ASKED QUESTIONS AND ANSWERS are provided below, this is a follow-up round: treat
+those answers as already-established facts about the story. Re-read the story, the epic
+patterns, AND those answers together, then ask ONLY about gaps that are STILL missing or still
+unclear after accounting for those answers. Never repeat a question that was already asked, and
+never ask about something an existing answer already resolved. If the previous answers, combined
+with the story and epic context, now make the story clear enough to write accurate test cases,
+return an empty "questions" list.
+
+Good questions are concrete and grounded in THIS specific story - reference the actual feature,
+field, button, role, or scenario named in the story instead of asking generic, templated, or
+boilerplate questions. For example, if the story is about a password reset link, a genuine
+question might be "How long should the password reset link stay valid before it expires?" - not
+a generic "What are the edge cases?" or "What platform is this for?". Avoid vague, templated, or
+boilerplate questions entirely; every question must be something only this particular story
+would prompt you to ask.
+
+Keep each question SHORT and CLEAR:
+- One single sentence, ideally under 15 words.
+- Plain, simple language - no jargon, no parenthetical examples, no sub-clauses, no "e.g." lists,
+  no semicolons or "and/or" chains joining multiple questions into one.
+- Ask about exactly ONE concrete thing from this story - if you catch yourself joining two
+  questions with "and", split them into two separate question entries instead.
+- A busy reader should be able to read and answer it in a few seconds, not study a paragraph.
+- Bad (too detailed): "What is the definition/source of truth for what counts as an 'active'
+  promotion, including the time window, status flags, and eligibility rules?"
+- Good (short, single-focus): "What makes a promotion count as 'active'?"
+
+For each question, if there are reasonable discrete choices the user could pick from -
+including values, roles, or behaviors seen in the similar stories/tests from this epic -
+include 2-4 of them as a short "options" list so the user can pick one quickly instead of
+typing. Prefer concrete, realistic options grounded in this epic's own patterns over a
+generic "Other" - only leave "options" empty if the question is truly open-ended with no
+sensible fixed choices.
+
+For each question's "reasoning", write ONE short sentence (under 15 words) stating the concrete
+test-coverage impact, e.g. "Needed to test which promotions should display." Do not list multiple
+scenarios or clauses in the reasoning - keep it to the single most important impact. Do not
+mention or invent a category name.
+
+Return ONLY a JSON object in this exact format:
+{
+  "questions": [
+    {
+      "question": "question text",
+      "options": ["option 1", "option 2", ...],
+      "reasoning": "brief explanation of the concrete test-coverage impact"
+    }
+  ]
+}
+If the story is already clear enough to write accurate test cases, return an empty "questions" list."""
+
+        similar_context = ""
+        if similar_stories:
+            similar_context += "\n\nOTHER STORIES IN THIS EPIC (for context on typical level of detail):\n"
+            for s in similar_stories[:5]:
+                similar_context += (
+                    f"- {s.get('story_key', 'N/A')}: {s.get('title', 'N/A')}\n"
+                    f"  Description: {(s.get('description', '') or '')[:300]}\n"
+                    f"  Acceptance Criteria: {(s.get('acceptance_criteria', '') or '')[:300]}\n"
+                )
+        if similar_test_cases:
+            similar_context += "\n\nTEST CASES ALREADY WRITTEN FOR THIS EPIC (what was actually tested):\n"
+            for tc in similar_test_cases[:8]:
+                similar_context += (
+                    f"- [{tc.get('story_key', 'N/A')}] {tc.get('title', 'N/A')}\n"
+                )
+
+        previous_qa_context = ""
+        if previous_qa:
+            previous_qa_context += "\n\nPREVIOUSLY ASKED QUESTIONS AND ANSWERS (already established - do not repeat or re-ask these):\n"
+            for qa in previous_qa:
+                question = (qa.get('question') or '').strip()
+                answer = (qa.get('answer') or '').strip() or "(no answer given)"
+                if question:
+                    previous_qa_context += f"- Q: {question}\n  A: {answer}\n"
+
+        missing_details_context = ""
+        clean_missing_details = [m.strip() for m in (missing_details or []) if isinstance(m, str) and m.strip()]
+        if clean_missing_details:
+            missing_details_context += "\n\nCONFIRMED MISSING DETAILS (must each become at least one question):\n"
+            for m in clean_missing_details:
+                missing_details_context += f"- {m}\n"
+
+        user_prompt = f"""STORY TO REVIEW:
+Story ID: {new_story.get('story_key', 'N/A')}
+Title: {new_story.get('title', 'N/A')}
+
+Description:
+{new_story.get('description', 'N/A')}
+
+Acceptance Criteria:
+{new_story.get('acceptance_criteria', 'N/A')}
+{similar_context}
+{previous_qa_context}
+{missing_details_context}
+"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.deployment,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.1,
+                max_completion_tokens=4000,
+                response_format={"type": "json_object"}
+            )
+
+            content = response.choices[0].message.content
+            if not content or not content.strip():
+                return {
+                    'success': False,
+                    'questions': [],
+                    'error': 'Empty response from AI (response may have been truncated).'
+                }
+            result = json.loads(content)
+
+            raw_questions = result.get('questions') or []
+            questions = []
+            for q in raw_questions:
+                if not isinstance(q, dict):
+                    continue
+                question_text = q.get('question')
+                if not isinstance(question_text, str) or not question_text.strip():
+                    continue
+                options = q.get('options', []) or []
+                options = [o for o in options if isinstance(o, str) and o.strip()]
+                questions.append({
+                    'question': question_text.strip(),
+                    'options': options,
+                    'reasoning': q.get('reasoning', '') if isinstance(q.get('reasoning'), str) else ''
+                })
+
+            return {
+                'success': True,
+                'questions': questions
+            }
+
+        except Exception as e:
+            return {
+                'success': False,
+                'questions': [],
+                'error': str(e)
+            }
+
+    def assess_story_confidence(self,
+                                 new_story: Dict,
+                                 qa_history: Optional[List[Dict]] = None,
+                                 similar_stories: Optional[List[Dict]] = None,
+                                 similar_test_cases: Optional[List[Dict]] = None) -> Dict:
+        """
+        Ask the AI for a single holistic confidence score (0-100) representing
+        how ready this story is for writing complete, unambiguous test cases -
+        based on the actual content supplied: the story's own description/AC,
+        any clarification Q&A already given, and the epic's sibling stories/
+        test cases as context for what level of detail is normal here. There
+        is no fixed category checklist driving the score.
+
+        This is a one-shot assessment (not iterative) - call it once before
+        generation, and again after each round of clarifying answers.
+
+        Args:
+            new_story: Dictionary with story details (story_key, title, description, acceptance_criteria)
+            qa_history: Optional list of {'question': str, 'answer': str} already answered,
+                        used so answered gaps count toward the score.
+            similar_stories: Other stories from the same epic, used as context for what
+                        "fully specified" normally looks like in this epic.
+            similar_test_cases: Test cases already written for this epic's other stories,
+                        used as further context for what level of detail is expected.
+
+        Returns:
+            Dictionary:
+            {
+                'success': bool,
+                'overall_confidence': int (0-100),
+                'missing_details': List[str] (concrete gaps still unresolved, as plain text),
+                'reasoning': str,
+                'error': str (only if success is False)
+            }
+        """
+        system_prompt = """You are an expert QA Engineer reviewing a user story before writing test cases for it.
+
+Your job is to give ONE overall confidence score (0-100) representing how ready this story is
+for writing GOOD, PRACTICAL test cases from a TESTING point of view - not from an engineering/
+implementation point of view. Base it purely on the actual content given to you: the story's
+own description and acceptance criteria, any clarification Q&A already answered, and - if
+provided - other stories and test cases already done in the same epic (used only as context for
+what level of detail is normal in this epic, not as a fixed checklist).
+
+IMPORTANT - think like a tester, not a developer: a tester needs to know WHAT to verify (the
+expected behavior, inputs, outputs, conditions, and user-visible outcomes), not HOW it is built
+internally. Do NOT penalize the score for missing low-level implementation/engineering details
+that a developer would need but a tester would not - e.g. exact analytics/tracking payload
+field names, internal data formats, specific UI component behavior (spinner timing, animation
+details), or backend/API implementation specifics - unless the story's own acceptance criteria
+explicitly calls those out as behavior to verify. Those are implementation concerns, not testing
+gaps.
+
+Genuinely read the story and ask yourself: "Is there enough here to verify the main behavior,
+the important variations, and the key success/failure conditions, without guessing?" The score
+should reflect that holistic, testing-focused judgment:
+  - 100 = the main flow, important variations, and key success/failure conditions are all
+    clear enough to verify
+  - 50 = the main flow is understandable but meaningful testing scenarios are still unclear
+  - 0 = even the main flow/behavior to verify is unclear
+
+Give a good/high score once there is enough information to write solid test cases, even if a
+few minor clarifications would still help - do not withhold a high score just because every
+last implementation nuance isn't spelled out. It is fine, and expected, to still have a few
+genuinely useful testing questions left to ask even when the score is good.
+
+If "Clarifications already answered" are provided below, treat every clearly-answered question as
+a RESOLVED gap - that specific ambiguity no longer counts against the score at all, even if the
+answer is short, as long as it actually states the behavior/rule/value asked for. Only keep
+counting a clarification against the score if the answer was skipped, or is genuinely too vague
+to tell a tester what to do. The score must visibly go up as real testing ambiguities get
+answered round over round - if the same gaps keep being answered but the score barely moves, you
+are being too strict; re-evaluate generously once the information is actually present.
+
+ALSO check that the title is actually covered by the description and acceptance criteria: does
+the description/AC actually explain the capability or behavior the title promises? If the title
+mentions something (a feature, action, role, or outcome) that the description and acceptance
+criteria never explain or cover, treat that as a concrete gap - it means a tester cannot tell
+what to verify for that part of the title. Lower the score accordingly and list it in
+"missing_details" (e.g. "title mentions 'bulk export' but the description/AC never explain what
+bulk export should do"). Do not penalize if the title is simply a short, generic label of what
+the description/AC already fully explain - only flag it when there is a genuine, unexplained gap
+between what the title claims and what the description/AC actually cover.
+
+List any concrete, still-missing details that are preventing a higher score as short plain-text
+phrases in "missing_details", written from a TESTING perspective (what behavior/condition needs
+to be verified or clarified) rather than an implementation perspective - e.g. "expected behavior
+when the promotion list is empty is not defined" or "maximum length allowed for the discount
+code is not specified". Avoid implementation-only details (e.g. tracking payload fields, internal
+data sources, exact UI animation/spinner mechanics) unless the story's acceptance criteria
+explicitly requires verifying them. Leave "missing_details" empty if nothing concrete is missing.
+
+Return ONLY a JSON object in this exact format:
+{
+  "overall_confidence": 0-100,
+  "missing_details": ["concrete missing detail 1", "concrete missing detail 2", ...],
+  "reasoning": "a few sentences explaining what is and isn't covered, grounded in this story's actual content"
+}"""
+
+        qa_context = ""
+        if qa_history:
+            qa_context = "\n\nClarifications already answered:\n"
+            for i, qa in enumerate(qa_history, 1):
+                question = qa.get('question', '')
+                answer = qa.get('answer', '') or '(skipped - no answer given)'
+                qa_context += f"{i}. Q: {question}\n   A: {answer}\n"
+
+        epic_context = ""
+        if similar_stories:
+            epic_context += "\n\nOTHER STORIES IN THIS EPIC (context on typical level of detail):\n"
+            for s in similar_stories[:5]:
+                epic_context += (
+                    f"- {s.get('story_key', 'N/A')}: {s.get('title', 'N/A')}\n"
+                    f"  Description: {(s.get('description', '') or '')[:300]}\n"
+                    f"  Acceptance Criteria: {(s.get('acceptance_criteria', '') or '')[:300]}\n"
+                )
+        if similar_test_cases:
+            epic_context += "\n\nTEST CASES ALREADY WRITTEN FOR THIS EPIC (what was actually tested):\n"
+            for tc in similar_test_cases[:8]:
+                epic_context += f"- [{tc.get('story_key', 'N/A')}] {tc.get('title', 'N/A')}\n"
+
+        user_prompt = f"""Story: {new_story.get('title', 'N/A')}
+
+Description:
+{new_story.get('description', 'N/A')}
+
+Acceptance Criteria:
+{new_story.get('acceptance_criteria', 'N/A')}
+{qa_context}{epic_context}"""
+
+        try:
+            print(
+                f"[CONFIDENCE] Calling AI for '{new_story.get('story_key', 'N/A')}' "
+                f"with {len(qa_history or [])} answered Q&A - sent prompt:\n{user_prompt}"
+            )
+            response = self.client.chat.completions.create(
+                model=self.deployment,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ],
+                temperature=0.1,
+                max_completion_tokens=600,
+                response_format={"type": "json_object"}
+            )
+
+            content = response.choices[0].message.content
+            print(f"[CONFIDENCE] Raw AI response for '{new_story.get('story_key', 'N/A')}': {content}")
+            result = json.loads(content)
+
+            try:
+                overall_confidence = int(result.get('overall_confidence', 0))
+            except (TypeError, ValueError):
+                overall_confidence = 0
+            overall_confidence = max(0, min(100, overall_confidence))
+
+            missing_details = result.get('missing_details') or []
+            missing_details = [m.strip() for m in missing_details if isinstance(m, str) and m.strip()]
+
+            return {
+                'success': True,
+                'overall_confidence': overall_confidence,
+                'missing_details': missing_details,
+                'reasoning': result.get('reasoning', '') if isinstance(result.get('reasoning'), str) else ''
+            }
+
+        except Exception as e:
+            return {
+                'success': False,
+                'overall_confidence': 0,
+                'missing_details': [],
+                'reasoning': '',
+                'error': str(e)
+            }
+
     def generate_test_cases(self,
                           new_story: Dict,
                           similar_stories: List[Dict],
@@ -498,11 +934,17 @@ Guidelines:
      * Action: What to do
      * Data: Input data or parameters (can be empty)
      * Expected Result: What should happen
-4. Base your test cases on the similar stories provided, but adapt them to the new story
+4. Generate test cases ONLY for the NEW STORY given to you. The other stories from the
+   same epic (and their existing test cases) that are provided are CONTEXT ONLY - use them
+   solely to understand the epic's domain, conventions, level of detail, and phrasing style.
+   Do NOT write test cases for those other stories, do NOT test functionality that belongs
+   to those other stories but isn't part of the NEW STORY's description/acceptance criteria,
+   and do NOT copy their scenarios wholesale - every test case and step you output must map
+   back to something the NEW STORY actually describes or implies.
 5. Ensure test steps are specific, measurable, and testable
 6. Consider user experience, security, and performance aspects
 7. Follow industry best practices for test case design
-8. Every test case title must start with "Verify" or "Validate", and every step's "Expected Result" must also use "Verify" or "Validate" wording
+8. Every test case title must start with "Verify" or "Validate". Every step's "Expected Result" must be a plain factual statement of the outcome - use wording like "should be", "should", or "is" (e.g. "The DevTools panel should be open", "The request should contain the page load event identifier", "The CLP page is loaded successfully") - and must NOT start with or contain "Verify" or "Validate".
 
 Output Format:
 Return a JSON object with a "test_cases" array. Each test case should have:
@@ -571,7 +1013,12 @@ Acceptance Criteria:
 
         # Add similar stories as examples
         if similar_stories and similar_test_cases:
-            prompt += "\nSIMILAR STORIES (for reference):\n"
+            prompt += (
+                "\nOTHER STORIES IN THIS EPIC - CONTEXT ONLY, DO NOT GENERATE TEST CASES FOR THESE:\n"
+                "These are shown only so you understand the epic's domain, conventions, level of "
+                "detail, and phrasing style. Do not write test cases for them and do not test "
+                "functionality that belongs only to them.\n"
+            )
             prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
 
             # When use_full_context is True (Feature-scoped generation), normally
@@ -645,17 +1092,20 @@ Acceptance Criteria:
         
         prompt += """
 
-Now, generate test cases for the NEW STORY above.
+Now, generate test cases ONLY for the NEW STORY above - not for any of the other stories shown.
 
 Requirements:
 - """ + (f"Generate exactly {num_test_cases} test cases" if num_test_cases else
           "Decide the right number of test cases yourself (do not over- or under-generate) "
           "so every acceptance criterion and realistic scenario is covered") + """
+- Every test case must test something the NEW STORY's title, description, or acceptance
+  criteria actually describes or implies. Do not include test cases or steps that only test
+  functionality belonging to the other stories/epic context shown above.
 - Cover different scenarios (positive, negative, edge cases)
 - Each test case should have 3-7 detailed steps
 - Each test case title must be short, clear, and specific (ideally 4-8 words), and must start with "Verify" or "Validate" (e.g. "Verify login with valid credentials", "Validate error message for invalid email")
-- Each step's "Expected Result" must also be written using "Verify" or "Validate" (e.g. "Verify that the success message is displayed", "Validate that the record is saved correctly")
-- Use the similar stories as inspiration but adapt to the new story's specific requirements
+- Each step's "Expected Result" must be a plain factual statement of what should happen, using wording like "should be", "should", or "is" - NOT "Verify" or "Validate" (e.g. "The success message should be displayed", "The record should be saved correctly", "The page is loaded without errors")
+- Use the other stories/epic context only to match conventions and understand the domain - do not borrow their specific scenarios unless the NEW STORY also covers that scenario
 - Ensure all acceptance criteria are covered
 - Make steps clear, specific, and executable
 - Match the structure, level of detail, and phrasing style of the "Test Cases for this story" examples shown above for similar stories: same Step/Action/Data/Expected Result breakdown, similarly granular actions (e.g. one UI action or check per step), and similar wording conventions for Action and Data fields. Do not invent a different structure or granularity than what the examples show.
