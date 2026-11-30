@@ -1035,7 +1035,7 @@ def _render_topbar(is_connected: bool):
     st.markdown(
         f'<div class="wiz-topbar">'
         f'<div class="wiz-breadcrumb">Workspace &nbsp;/&nbsp; <b>{crumb_label}</b></div>'
-        f'<div class="wiz-topright">{jira_status}<span class="wiz-avatar">JD</span></div>'
+        f'<div class="wiz-topright">{jira_status}</div>'
         f'</div>',
         unsafe_allow_html=True
     )
@@ -1430,7 +1430,7 @@ def _render_select_story():
         st.markdown(f"**{proj['name']}**")
     with feat_col:
         st.caption("EPIC")
-        st.markdown(f"**{feat['name']}**")
+        st.markdown(f"**{feat['key']} - {feat['name'].strip(' *')}**")
 
     query = st.text_input("Search stories", placeholder="Search by story ID or title...",
                            label_visibility="collapsed", key="wiz_story_search")
@@ -1708,6 +1708,11 @@ def _render_confidence_gate(proj, feat, story):
 
     st.markdown('<div class="wiz-kicker">Test case generator</div>', unsafe_allow_html=True)
     st.markdown('<div class="wiz-title">Confidence check</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="wiz-meta-dark" style="font-weight:700;color:#2f6fed;font-size:18px;margin-bottom:8px;">'
+        f'{story["id"]} - {story["title"]}</div>',
+        unsafe_allow_html=True
+    )
     st.progress(min(max(overall, 0), 100) / 100)
     st.caption(f"Confidence: {overall}%")
 
@@ -1999,7 +2004,7 @@ def _selector_pill_row():
         st.markdown(f"**{proj['name']}**")
     with c2:
         st.caption("EPIC")
-        st.markdown(f"**{feat['name']}**")
+        st.markdown(f"**{feat['key']} - {feat['name'].strip(' *')}**")
     with c3:
         st.caption("STORY")
         st.markdown(f"**{story['id']} - {story['title']}**")
