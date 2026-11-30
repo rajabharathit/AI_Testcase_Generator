@@ -159,21 +159,27 @@ try:
             # Create DataFrame for stories
             df_stories = pd.DataFrame(all_stories)
 
-            # Select and rename columns for display
+            # Select and rename columns for display. Description and Acceptance
+            # Criteria are intentionally excluded from the main table - they are
+            # shown via the "View Details" expander per row instead.
             display_columns = {
+                'created_at_display': 'Created Date and Time',
                 'story_key': 'Story Key',
                 'title': 'Title',
-                'description': 'Description',
-                'acceptance_criteria': 'Acceptance Criteria',
-                'test_case_count': 'Test Cases',
-                'has_test_cases': 'Has Test Cases?'
+                'status': 'Status',
+                'priority': 'Priority',
+                'issue_type': 'Type',
+                'test_case_count': 'Test Case Count',
+                'has_test_cases': 'Has Test Cases'
             }
 
-            # Keep only the columns we want
-            df_display = df_stories[list(display_columns.keys())].rename(columns=display_columns)
+            # Keep only the columns we want (fall back gracefully if a column is
+            # missing from older records, though all keys below are always present
+            # since get_all_stories() fills them with '' defaults)
+            available_cols = [c for c in display_columns.keys() if c in df_stories.columns]
+            df_display = df_stories[available_cols].rename(columns=display_columns)
 
             # Additional cleaning for CSV export (to handle any remaining encoding issues)
-            import re
             def clean_for_csv(text):
                 if not isinstance(text, str):
                     return text
@@ -215,9 +221,13 @@ try:
                     col1, col2 = st.columns([4, 1])
 
                     with col1:
+                        st.markdown(f"**Created Date and Time:** {story.get('created_at_display', 'N/A')}")
                         st.markdown(f"**Story Key:** {story['story_key']}")
                         st.markdown(f"**Title:** {story.get('title', 'N/A')}")
-                        st.markdown(f"**Test Cases:** {story.get('test_case_count', 0)}")
+                        st.markdown(f"**Status:** {story.get('status', 'N/A') or 'N/A'}")
+                        st.markdown(f"**Priority:** {story.get('priority', 'N/A') or 'N/A'}")
+                        st.markdown(f"**Type:** {story.get('issue_type', 'N/A') or 'N/A'}")
+                        st.markdown(f"**Test Case Count:** {story.get('test_case_count', 0)}")
                         st.markdown(f"**Has Test Cases:** {'Yes' if int(story.get('test_case_count', 0)) > 0 else 'No'}")
 
                         if story.get('description'):
@@ -265,54 +275,38 @@ try:
             # Create DataFrame for test cases
             df_test_cases = pd.DataFrame(all_test_cases)
 
-            # Select only columns we want to display
-            display_cols = []
+            # Resolve the single "Test Case ID" column: prefer test_case_key,
+            # fall back to test_key, then id.
+            def _resolve_test_case_id(row):
+                return row.get('test_case_key') or row.get('test_key') or row.get('id', '')
+            df_test_cases['test_case_id'] = df_test_cases.apply(_resolve_test_case_id, axis=1)
 
-            # Check if test_key or test_case_key has any non-empty values
-            has_test_key = ('test_key' in df_test_cases.columns and df_test_cases['test_key'].notna().any() and (df_test_cases['test_key']!= '').any()) or \
-                          ('test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any() and (df_test_cases['test_case_key']!= '').any())
+            # Search bar: filter rows whose Test Case ID or Story Key contains
+            # the typed text (e.g. typing "EAG-4839" shows all its test cases).
+            search_term = st.text_input(
+                "Search by Test Case ID or Story Key",
+                key="test_cases_search",
+                placeholder="e.g. EAG-4839"
+            ).strip()
 
-            if has_test_key:
-                # Prefer test_case_key over test_key
-                if 'test_case_key' in df_test_cases.columns and df_test_cases['test_case_key'].notna().any():
-                    display_cols.append('test_case_key')
-                else:
-                    display_cols.append('test_key')
-            else:
-                # Use id as the primary identifier
-                display_cols.append('id')
+            if search_term:
+                mask = pd.Series(False, index=df_test_cases.index)
+                mask = mask | df_test_cases['test_case_id'].astype(str).str.contains(search_term, case=False, na=False)
+                if 'story_key' in df_test_cases.columns:
+                    mask = mask | df_test_cases['story_key'].astype(str).str.contains(search_term, case=False, na=False)
+                df_test_cases = df_test_cases[mask]
 
-            # Add other columns if they have data
-            if 'story_key' in df_test_cases.columns:
-                display_cols.append('story_key')
-
-            # Add title column (new!)
-            if 'title' in df_test_cases.columns:
-                display_cols.append('title')
-
-            if 'summary' in df_test_cases.columns:
-                display_cols.append('summary')
-
-            # Add steps_string to show actual test steps
-            if 'steps_string' in df_test_cases.columns:
-                display_cols.append('steps_string')
-
-            if 'step_count' in df_test_cases.columns:
-                display_cols.append('step_count')
-
-            # Filter DataFrame to only show non-empty columns
+            # Table columns, same table style as the Test Steps tab: Created
+            # Date and Time, Story Key, Test Case ID, Title - that's enough.
+            display_cols = ['created_at_display', 'story_key', 'test_case_id', 'title']
+            display_cols = [c for c in display_cols if c in df_test_cases.columns]
             df_display = df_test_cases[display_cols].copy()
 
-            # Rename columns for better display
             column_renames = {
-                'id': 'Test ID',
-                'test_key': 'Test Key',
-                'test_case_key': 'Test Key',
+                'created_at_display': 'Created Date and Time',
                 'story_key': 'Story Key',
+                'test_case_id': 'Test Case ID',
                 'title': 'Title',
-                'summary': 'Summary',
-                'steps_string': 'Test Steps',
-                'step_count': 'Step Count'
             }
             df_display = df_display.rename(columns={k: v for k, v in column_renames.items() if k in df_display.columns})
 
@@ -333,10 +327,6 @@ try:
             df_csv = df_display.copy()
             if 'Title' in df_csv.columns:
                 df_csv['Title'] = df_csv['Title'].apply(clean_for_csv)
-            if 'Summary' in df_csv.columns:
-                df_csv['Summary'] = df_csv['Summary'].apply(clean_for_csv)
-            if 'Test Steps' in df_csv.columns:
-                df_csv['Test Steps'] = df_csv['Test Steps'].apply(clean_for_csv)
 
             # Download CSV button
             col1, col2 = st.columns([5, 1])
@@ -352,32 +342,26 @@ try:
                 ):
                     print(f"CSV Download: chromadb_test_cases.csv ({len(all_test_cases)} test cases)", flush=True)
 
-            st.caption(f"Showing all {len(all_test_cases)} test cases")
+            if search_term:
+                st.caption(f"Showing {len(df_display)} of {len(all_test_cases)} test cases matching \"{search_term}\"")
+            else:
+                st.caption(f"Showing all {len(all_test_cases)} test cases")
 
-            # Display test cases with individual delete buttons
-            for idx, test_case in enumerate(all_test_cases):
-                test_key = test_case.get('test_case_key') or test_case.get('test_key') or test_case.get('id', f'test_{idx}')
-                test_title = test_case.get('title') or test_case.get('summary', 'N/A')
-
-                with st.expander(f"{test_key}: {test_title[:80]}", expanded=False):
-                    col1, col2 = st.columns([4, 1])
-
-                    with col1:
-                        st.markdown(f"**Test Key:** {test_key}")
-                        st.markdown(f"**Story Key:** {test_case.get('story_key', 'N/A')}")
-                        st.markdown(f"**Title:** {test_title}")
-                        st.markdown(f"**Step Count:** {test_case.get('step_count', 0)}")
-
-                        if test_case.get('steps_string'):
-                            with st.expander("Test Steps", expanded=False):
-                                st.write(test_case['steps_string'])
-
-                    with col2:
-                        if st.button("Delete", key=f"delete_test_{idx}", type="secondary", use_container_width=True):
-                            st.session_state.delete_test_key = test_key
-                            st.rerun()
-
-
+            if len(df_display) > 0:
+                st.dataframe(
+                    df_display,
+                    width='stretch',
+                    height=600,
+                    hide_index=True,
+                    column_config={
+                        "Created Date and Time": st.column_config.TextColumn("Created Date and Time", width="medium"),
+                        "Story Key": st.column_config.TextColumn("Story Key", width="medium"),
+                        "Test Case ID": st.column_config.TextColumn("Test Case ID", width="medium"),
+                        "Title": st.column_config.TextColumn("Title", width="large"),
+                    }
+                )
+            else:
+                st.info(f"No test cases match \"{search_term}\".")
         else:
             st.info("No test cases stored in ChromaDB yet.")
 
@@ -398,10 +382,31 @@ try:
             # Create DataFrame for test steps
             df_test_steps = pd.DataFrame(all_test_steps)
 
+            # Search bar: filter rows whose Test Key or Story Key contains the
+            # typed text (e.g. typing "EAG-4839" shows all test cases/steps for
+            # that story).
+            search_term = st.text_input(
+                "Search by Test Key or Story Key",
+                key="test_steps_search",
+                placeholder="e.g. EAG-4839"
+            ).strip()
+
+            if search_term:
+                mask = pd.Series(False, index=df_test_steps.index)
+                if 'test_case_key' in df_test_steps.columns:
+                    mask = mask | df_test_steps['test_case_key'].astype(str).str.contains(search_term, case=False, na=False)
+                if 'story_key' in df_test_steps.columns:
+                    mask = mask | df_test_steps['story_key'].astype(str).str.contains(search_term, case=False, na=False)
+                df_test_steps = df_test_steps[mask]
+
             # Select columns to display
             display_cols = []
+            if 'created_at_display' in df_test_steps.columns:
+                display_cols.append('created_at_display')
             if 'test_case_key' in df_test_steps.columns:
                 display_cols.append('test_case_key')
+            if 'story_key' in df_test_steps.columns:
+                display_cols.append('story_key')
             if 'step_number' in df_test_steps.columns:
                 display_cols.append('step_number')
             if 'action' in df_test_steps.columns:
@@ -411,7 +416,9 @@ try:
             if 'expected_result' in df_test_steps.columns:
                 display_cols.append('expected_result')
 
-            # Filter to show only available columns
+            # Filter to show only available columns. Rows are already ordered by
+            # get_all_test_steps_new() as: newest test case first, then step
+            # number ascending within each test case.
             df_display = df_test_steps[display_cols].copy()
 
             # Additional cleaning for CSV export
@@ -450,22 +457,30 @@ try:
                 ):
                     print(f"CSV Download: chromadb_test_steps.csv ({len(all_test_steps)} test steps)", flush=True)
 
-            st.caption(f"Showing all {len(all_test_steps)} test steps")
+            if search_term:
+                st.caption(f"Showing {len(df_display)} of {len(all_test_steps)} test steps matching \"{search_term}\"")
+            else:
+                st.caption(f"Showing all {len(all_test_steps)} test steps")
 
-            # Display test steps table
-            st.dataframe(
-                df_display,
-                width='stretch',
-                height=600,
-                hide_index=True,
-                column_config={
-                    "test_case_key": st.column_config.TextColumn("Test Key", width="medium"),
-                    "step_number": st.column_config.NumberColumn("Step #", width="small"),
-                    "action": st.column_config.TextColumn("Action", width="large"),
-                    "data": st.column_config.TextColumn("Data", width="medium"),
-                    "expected_result": st.column_config.TextColumn("Expected Result", width="large")
-                }
-            )
+            if len(df_display) > 0:
+                # Display test steps table
+                st.dataframe(
+                    df_display,
+                    width='stretch',
+                    height=600,
+                    hide_index=True,
+                    column_config={
+                        "created_at_display": st.column_config.TextColumn("Created Date and Time", width="medium"),
+                        "test_case_key": st.column_config.TextColumn("Test Key", width="medium"),
+                        "story_key": st.column_config.TextColumn("Story Key", width="medium"),
+                        "step_number": st.column_config.NumberColumn("Step #", width="small"),
+                        "action": st.column_config.TextColumn("Action", width="large"),
+                        "data": st.column_config.TextColumn("Data", width="medium"),
+                        "expected_result": st.column_config.TextColumn("Expected Result", width="large")
+                    }
+                )
+            else:
+                st.info(f"No test steps match \"{search_term}\".")
         else:
             st.info("No test steps stored in ChromaDB yet.")
 

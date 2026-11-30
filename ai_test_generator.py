@@ -811,7 +811,8 @@ Acceptance Criteria:
                           similar_test_cases: List[Dict],
                           num_test_cases: Optional[int] = None,
                           clarifications: Optional[Dict[str, str]] = None,
-                          use_full_context: bool = False) -> Dict:
+                          use_full_context: bool = False,
+                          process_notes: Optional[str] = None) -> Dict:
         """
         Generate test cases for a new story based on similar stories
 
@@ -828,6 +829,9 @@ Acceptance Criteria:
                                prompt instead of the default top-3/2/3 sample. Use this when the
                                caller has already scoped the stories/tests to a specific Feature,
                                so the AI should see the complete feature context.
+            process_notes: Optional free-text business/process knowledge supplied by the user
+                            (e.g. portal names, HD vs DS invoicing mechanics, field/button
+                            names) that the AI should use to ground step-level details.
 
         Returns:
             Dictionary with generated test cases in standard format
@@ -836,7 +840,8 @@ Acceptance Criteria:
         system_prompt = self._build_system_prompt()
         user_prompt = self._build_user_prompt(new_story, similar_stories, similar_test_cases,
                                                num_test_cases, clarifications,
-                                               use_full_context=use_full_context)
+                                               use_full_context=use_full_context,
+                                               process_notes=process_notes)
 
         # Call Azure OpenAI
         # Scale the output token budget with the number of test cases requested
@@ -970,13 +975,19 @@ Return a JSON object with a "test_cases" array. Each test case should have:
                           similar_test_cases: List[Dict],
                           num_test_cases: Optional[int],
                           clarifications: Optional[Dict[str, str]] = None,
-                          use_full_context: bool = False) -> str:
+                          use_full_context: bool = False,
+                          process_notes: Optional[str] = None) -> str:
         """Build the user prompt with story details and examples.
 
         By default, reference examples are capped (top 3 stories, 2 test cases per
         story, first 3 steps each) to keep the prompt small. When use_full_context is
         True (e.g. generating from an entire Feature's stories/test cases), these caps
         are lifted so the AI sees everything.
+
+        process_notes: Optional free-text business/process knowledge (portal names,
+        item-type mechanics, field/button names, etc.) the user has saved for this
+        epic/feature. When present, it takes priority over generic assumptions when
+        writing step-level details.
         """
 
         count_instruction = (
@@ -1009,6 +1020,20 @@ Acceptance Criteria:
             for question, answer in clarifications.items():
                 if answer and answer.strip():
                     prompt += f"Q: {question}\nA: {answer.strip()}\n\n"
+            prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+
+        # Add user-supplied process/business knowledge notes for this epic, if any.
+        # This takes priority over generic assumptions when writing granular,
+        # portal/field/button-level steps for multi-step business operations
+        # (invoicing, revenue share, cancellation, returns, etc.).
+        if process_notes and process_notes.strip():
+            prompt += (
+                "\nPROCESS / BUSINESS KNOWLEDGE NOTES (authoritative - use these exact portal "
+                "names, field names, button labels, and step sequences wherever they apply "
+                "instead of guessing or writing a generic step):\n"
+            )
+            prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            prompt += process_notes.strip() + "\n"
             prompt += "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
 
         # Add similar stories as examples

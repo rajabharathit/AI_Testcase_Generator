@@ -35,6 +35,31 @@ class ChromaTestCaseStorage:
     Test steps are stored as JSON array in test case metadata (all steps in one row)."""
 
     @staticmethod
+    def _format_created_at(created_at: str) -> str:
+        """Formats an ISO datetime string (e.g. 2026-11-27T16:10:00+05:30) into
+        a single display string "27-Nov-2026 | 04:10 PM" for the ChromaDB Viewer.
+        Returns "N/A" if created_at is missing/unparseable (never invents a date
+        for old records that predate this field)."""
+        if not created_at:
+            return "N/A"
+        try:
+            dt = datetime.fromisoformat(created_at)
+            return dt.strftime("%d-%b-%Y | %I:%M %p")
+        except Exception:
+            return "N/A"
+
+    @staticmethod
+    def _normalize_test_id(test_id: str) -> str:
+        """Normalizes legacy test case IDs that contain the old "_AI_TC" infix
+        (e.g. "EAG-4839_AI_TC007") to the current "_TC" format
+        (e.g. "EAG-4839_TC007"), for display purposes. Records already stored
+        in the old format are never renamed in ChromaDB itself - only the
+        displayed value is normalized."""
+        if not test_id:
+            return test_id
+        return re.sub(r'_AI_TC', '_TC', test_id)
+
+    @staticmethod
     def _clean_text(text: str) -> str:
         """Clean text from encoding issues and HTML entities"""
         if not text:
@@ -258,9 +283,16 @@ class ChromaTestCaseStorage:
                    epic_key: str = None, **kwargs) -> Dict:
         """Store a single story in stories collection"""
         # Check if story exists
+        existing_created_at = None
         try:
-            existing = self.stories.get(ids=[story_key])
+            existing = self.stories.get(ids=[story_key], include=['metadatas'])
             exists = len(existing['ids']) > 0
+            if exists and existing.get('metadatas'):
+                # Preserve the original created_at (falling back to the legacy
+                # stored_at field for records created before this field existed)
+                # so re-saving/updating a story never resets its creation time.
+                old_meta = existing['metadatas'][0] or {}
+                existing_created_at = old_meta.get('created_at') or old_meta.get('stored_at')
         except:
             exists = False
 
@@ -304,7 +336,10 @@ class ChromaTestCaseStorage:
             "description": story_description if story_description else "",
             "acceptance_criteria": acceptance_criteria if acceptance_criteria else "",
             "test_case_count": str(test_case_count),
-            "stored_at": datetime.now().isoformat()
+            "stored_at": datetime.now().isoformat(),
+            # created_at is set once, the first time this story is stored, and
+            # preserved on every subsequent update - never overwritten on re-save.
+            "created_at": existing_created_at or datetime.now().isoformat(),
         }
 
         # Add epic_key if provided
@@ -330,7 +365,10 @@ class ChromaTestCaseStorage:
                                    steps: List[Dict], update_existing: bool = False,
                                    title: str = None, project_key: str = None,
                                    feature_id: str = None, feature_name: str = None,
-                                   source: str = "ai_generated") -> Dict:
+                                   source: str = "ai_generated",
+                                   preconditions: str = None,
+                                   priority: str = None,
+                                   test_type: str = None) -> Dict:
         """
         Store a single test case with ALL steps as a formatted string in metadata (single row)
 
@@ -354,9 +392,13 @@ class ChromaTestCaseStorage:
             Dictionary with action performed
         """
         # Check if test case exists
+        existing_created_at = None
         try:
-            existing = self.test_cases.get(ids=[test_key])
+            existing = self.test_cases.get(ids=[test_key], include=['metadatas'])
             exists = len(existing['ids']) > 0
+            if exists and existing.get('metadatas'):
+                old_meta = existing['metadatas'][0] or {}
+                existing_created_at = old_meta.get('created_at') or old_meta.get('stored_at')
         except:
             exists = False
 
@@ -422,7 +464,13 @@ class ChromaTestCaseStorage:
             "steps_string": steps_string, # ALL STEPS AS FORMATTED STRING!
             "steps_json": steps_json, # Also keep JSON for programmatic access
             "stored_at": datetime.now().isoformat(),
+            # created_at is set once, the first time this test case is stored, and
+            # preserved on every subsequent update - never overwritten on re-save.
+            "created_at": existing_created_at or datetime.now().isoformat(),
             "source": source or "ai_generated",
+            "preconditions": self._clean_text(preconditions) if preconditions else "",
+            "priority": priority or "",
+            "test_type": test_type or "",
         }
 
         # Tag with project/feature if provided
@@ -458,7 +506,7 @@ class ChromaTestCaseStorage:
     # ========== RETRIEVAL METHODS ==========
 
     def get_all_stories(self) -> List[Dict]:
-        """Get all stories from stories collection"""
+        """Get all stories from stories collection, sorted newest-created first."""
         try:
             results = self.stories.get(include=['documents', 'metadatas'])
 
@@ -467,6 +515,7 @@ class ChromaTestCaseStorage:
                 for idx, story_id in enumerate(results['ids']):
                     metadata = results['metadatas'][idx] if results['metadatas'] else {}
                     test_count = int(metadata.get('test_case_count', 0))
+                    created_at = metadata.get('created_at') or metadata.get('stored_at') or ''
 
                     # Clean text when retrieving to fix any encoding issues
                     stories.append({
@@ -475,17 +524,26 @@ class ChromaTestCaseStorage:
                         'title': self._clean_text(metadata.get('title', metadata.get('summary', ''))),
                         'description': self._clean_text(metadata.get('description', '')),
                         'acceptance_criteria': self._clean_text(metadata.get('acceptance_criteria', '')),
+                        'status': metadata.get('status', ''),
+                        'priority': metadata.get('priority', ''),
+                        'issue_type': metadata.get('issue_type', ''),
                         'test_case_count': metadata.get('test_case_count', '0'),
-                        'has_test_cases': 'Yes' if test_count > 0 else 'No'
+                        'has_test_cases': 'Yes' if test_count > 0 else 'No',
+                        'created_at': created_at,
+                        'created_at_display': self._format_created_at(created_at),
                     })
 
+            # Newest created/stored story first; records without created_at (legacy,
+            # pre-dating this field) sort to the end rather than being invented.
+            stories.sort(key=lambda s: s['created_at'], reverse=True)
             return stories
         except Exception as e:
             print(f"Error getting stories: {e}")
             return []
 
     def get_all_test_cases_new(self) -> List[Dict]:
-        """Get all test cases from test_cases collection with steps as both string and parsed JSON"""
+        """Get all test cases from test_cases collection with steps as both string
+        and parsed JSON, sorted newest-created first."""
         try:
             results = self.test_cases.get(include=['documents', 'metadatas'])
 
@@ -504,40 +562,55 @@ class ChromaTestCaseStorage:
                     except:
                         steps = []
 
+                    created_at = metadata.get('created_at') or metadata.get('stored_at') or ''
+
                     # Clean text when retrieving
                     test_cases.append({
-                        'id': tc_id,
-                        'test_key': metadata.get('test_key', ''),
-                        'test_case_key': metadata.get('test_case_key', ''), # Add test_case_key
+                        'id': self._normalize_test_id(tc_id),
+                        'test_key': self._normalize_test_id(metadata.get('test_key', '')),
+                        'test_case_key': self._normalize_test_id(metadata.get('test_case_key', '')), # Add test_case_key
                         'story_key': metadata.get('story_key', ''),
                         'title': self._clean_text(metadata.get('title', '')), # Add title
                         'summary': self._clean_text(metadata.get('summary', '')),
+                        'preconditions': self._clean_text(metadata.get('preconditions', '')),
+                        'priority': metadata.get('priority', ''),
+                        'test_type': metadata.get('test_type', ''),
                         'step_count': metadata.get('step_count', '0'),
                         'steps_string': steps_string, # Formatted string
-                        'steps': steps # Parsed steps list (for backward compatibility)
+                        'steps': steps, # Parsed steps list (for backward compatibility)
+                        'created_at': created_at,
+                        'created_at_display': self._format_created_at(created_at),
                     })
 
+            # Newest created test case first; legacy records without created_at sort last.
+            test_cases.sort(key=lambda t: t['created_at'], reverse=True)
             return test_cases
         except Exception as e:
             print(f"Error getting test cases: {e}")
             return []
 
     def get_all_test_steps_new(self) -> List[Dict]:
-        """Get all test steps from all test cases (steps are in JSON metadata)"""
+        """Get all test steps from all test cases (steps are in JSON metadata),
+        ordered by newest test case first, then by step number ascending within
+        each test case."""
         all_steps = []
         try:
+            # get_all_test_cases_new() already sorts newest-created first.
             test_cases = self.get_all_test_cases_new()
             for tc in test_cases:
                 # Use test_case_key if available, otherwise fall back to test_key or id
                 test_key = tc.get('test_case_key') or tc.get('test_key') or tc.get('id', '')
-                steps = tc.get('steps', [])
+                steps = sorted(tc.get('steps', []), key=lambda s: s.get('Step', 0))
                 for step in steps:
                     all_steps.append({
                         'test_case_key': test_key,
+                        'story_key': tc.get('story_key', ''),
                         'step_number': step.get('Step', 0),
                         'action': step.get('Action', ''),
                         'data': step.get('Data', ''),
-                        'expected_result': step.get('Expected Result', '')
+                        'expected_result': step.get('Expected Result', ''),
+                        'created_at': tc.get('created_at', ''),
+                        'created_at_display': tc.get('created_at_display', 'N/A'),
                     })
         except Exception as e:
             print(f"Error getting test steps: {e}")
@@ -545,7 +618,9 @@ class ChromaTestCaseStorage:
         return all_steps
 
     def get_test_cases_by_story(self, story_key: str) -> List[Dict]:
-        """Get all test cases for a specific story with steps as both string and parsed JSON"""
+        """Get all test cases for a specific story with steps as both string and
+        parsed JSON, sorted newest-created first (so freshly approved/saved test
+        cases show up at the top instead of in ChromaDB's arbitrary return order)."""
         results = self.test_cases.get(
             where={"story_key": story_key},
             include=['documents', 'metadatas']
@@ -566,6 +641,7 @@ class ChromaTestCaseStorage:
                 except:
                     steps = []
 
+                created_at = metadata.get('created_at', '')
                 test_cases.append({
                     'id': tc_id,
                     'test_key': metadata.get('test_key', ''),
@@ -577,8 +653,13 @@ class ChromaTestCaseStorage:
                     'steps_string': steps_string, # Formatted string
                     'steps': steps, # Parsed steps list
                     'source': metadata.get('source', 'ai_generated'), # 'ai_generated' or 'xray'
+                    'created_at': created_at,
+                    'created_at_display': self._format_created_at(created_at),
                 })
 
+        # Newest created/saved test case first; records without created_at
+        # (legacy, pre-dating this field) sort to the end.
+        test_cases.sort(key=lambda t: t['created_at'], reverse=True)
         return test_cases
 
     def get_story_by_key(self, story_key: str) -> Optional[Dict]:

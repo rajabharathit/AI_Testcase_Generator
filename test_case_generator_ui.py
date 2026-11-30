@@ -582,7 +582,23 @@ def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, fe
         test_keys = xray_client.get_tests_for_story(story_key)
     except Exception as e:
         print(f"[WIZ] Could not fetch Xray tests for story {story_key}: {e}")
-        return existing_count
+        test_keys = []
+
+    # Tests are often not linked directly to the story via a Jira issue-link;
+    # instead they live inside a "Sub Test Execution" subtask created under
+    # the story (e.g. by a previous Xray push). get_tests_for_story() alone
+    # misses those entirely, so also resolve the story's Sub Test Execution
+    # (if any) and pull its tests, merging/deduping with directly-linked ones.
+    try:
+        from jira_service import JiraService
+        sub_exec_key = JiraService().get_sub_test_execution_key(story_key)
+        if sub_exec_key:
+            exec_test_keys = xray_client.get_tests_from_test_execution(sub_exec_key)
+            for tk in exec_test_keys:
+                if tk not in test_keys:
+                    test_keys.append(tk)
+    except Exception as e:
+        print(f"[WIZ] Could not fetch Xray tests from Sub Test Execution for story {story_key}: {e}")
 
     if not test_keys:
         return existing_count
@@ -628,7 +644,6 @@ def _ensure_story_tests_synced(feature_key, project_key, story_key):
     sync_key = (feature_key, story_key)
     if sync_key in st.session_state.wiz_story_tests_synced:
         return
-    st.session_state.wiz_story_tests_synced.add(sync_key)
 
     try:
         chroma = _get_chroma()
@@ -644,6 +659,16 @@ def _ensure_story_tests_synced(feature_key, project_key, story_key):
                 s['ai_tests'] = ai_tests
                 s['jira_tests'] = jira_tests
                 break
+
+        # Only remember this story as "synced" (skip re-querying Jira/Xray on
+        # future clicks in this session) once tests were actually found.
+        # If the lookup came back empty - e.g. the Sub Test Execution hadn't
+        # been linked to the story yet, or Jira/Xray was briefly unreachable -
+        # leave it un-synced so the NEXT "Check & generate" click retries the
+        # live lookup instead of permanently getting stuck showing 0/0 for
+        # the rest of this session.
+        if test_cases:
+            st.session_state.wiz_story_tests_synced.add(sync_key)
     except Exception as e:
         print(f"[WIZ] Failed to sync tests for story {story_key}: {e}")
 
@@ -702,8 +727,6 @@ def _get_stories_for_feature(project_key, feature_key):
         # the main cause of the slow "select story" experience). This still
         # keeps the "story preview" panel accurate for the common case (test
         # cases fetched/stored before this feature was opened). A full refresh
-        # happens automatically whenever the Select Story step is (re-)entered
-        # (see `_invalidate_cache_for_step_entry`), which clears this cache.
         # Also force a resync if any cached story predates the ai_tests/jira_tests
         # split (e.g. cached by an earlier app version in this same session) -
         # otherwise it would be stuck showing 0/0 until the step is re-entered,
@@ -1036,45 +1059,6 @@ def render_app_shell(is_connected: bool = True):
     display_test_case_generator_wizard()
 
 
-def _invalidate_cache_for_step_entry(step):
-    """Forces a fresh live fetch from Jira the moment the user actually enters
-    a wizard step (Select Project / Select Epic / Select Story), instead of
-    showing possibly-stale cached data. This replaces the old manual "Get
-    latest updates"/"Get latest stories" buttons.
-
-    Only runs on genuine step transitions (tracked by `wiz_last_rendered_step`
-    in the caller), not on every rerun caused by typing in a search box,
-    selecting a row, etc. within the same step - that keeps API usage scoped
-    to exactly what's needed instead of re-fetching on every interaction.
-    """
-    if step == 0:
-        # Select Project: drop the cached project list so the next call to
-        # _get_projects() fetches live from Jira.
-        st.session_state.wiz_live_projects = None
-    elif step == 1:
-        # Select Epic: fetch live epics for the selected project only (never
-        # for all projects) by clearing that project's cached epics.
-        project_key = st.session_state.get('wiz_project')
-        if project_key:
-            try:
-                from chroma_storage import ChromaTestCaseStorage
-                ChromaTestCaseStorage().delete_epics_by_project(project_key)
-            except Exception:
-                pass
-            st.session_state.get('wiz_features_by_project', {}).pop(project_key, None)
-    elif step == 2:
-        # Select Story: fetch live stories for the selected epic only (never
-        # for all epics/projects) by clearing that epic's cached stories.
-        feature_key = st.session_state.get('wiz_feature')
-        if feature_key:
-            try:
-                from chroma_storage import ChromaTestCaseStorage
-                ChromaTestCaseStorage().delete_stories_by_epic(feature_key)
-            except Exception:
-                pass
-            st.session_state.get('wiz_stories_by_feature', {}).pop(feature_key, None)
-            st.session_state.get('wiz_stories_synced', set()).discard(feature_key)
-
 
 def display_test_case_generator_wizard():
     """Entry point: renders whichever step of the wizard is currently active."""
@@ -1127,9 +1111,7 @@ def display_test_case_generator_wizard():
             _run_generation_with_overlay(proj, feat, story)
             st.rerun()
 
-        if step != st.session_state.wiz_last_rendered_step:
-            _invalidate_cache_for_step_entry(step)
-            st.session_state.wiz_last_rendered_step = step
+        st.session_state.wiz_last_rendered_step = step
         if step == 0:
             _render_select_project()
         elif step == 1:
@@ -1295,24 +1277,15 @@ def _render_select_project():
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-    # Favorites and recently-used projects are shown as quick-pick strips
-    # above the full project list, so the user doesn't have to search/scroll
-    # to get back to a project they work with often.
+    # Favorite projects are shown as a quick-pick strip above the full
+    # project list, so the user doesn't have to search/scroll to get back
+    # to a project they work with often.
     projects_by_key = {p['key']: p for p in all_projects}
     favorite_projects = [projects_by_key[k] for k in st.session_state.wiz_favorite_projects if k in projects_by_key]
-    recent_projects = [
-        projects_by_key[k] for k in st.session_state.wiz_recent_projects
-        if k in projects_by_key and k not in st.session_state.wiz_favorite_projects
-    ]
 
     if favorite_projects:
         st.markdown("**&#9733; Favorites**", unsafe_allow_html=True)
         _render_project_grid(favorite_projects, key_prefix="wiz_fav_grid")
-        st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
-
-    if recent_projects:
-        st.markdown("**Recently used**")
-        _render_project_grid(recent_projects, key_prefix="wiz_recent_grid")
         st.markdown('<div class="wiz-divider"></div>', unsafe_allow_html=True)
 
     proj_label_col, proj_count_col = st.columns([3, 2])
@@ -1375,7 +1348,7 @@ def _render_select_feature():
                 st.rerun()
         st.markdown('</div>', unsafe_allow_html=True)
 
-    query = st.text_input("Search epics", placeholder="Search epics...",
+    query = st.text_input("Search epics", placeholder="Search by epic ID or title...",
                            label_visibility="collapsed", key="wiz_feature_search")
 
     feat_title_col, feat_count_col = st.columns([3, 2])
@@ -1387,7 +1360,7 @@ def _render_select_feature():
             f'<span style="color:#16a34a;font-weight:700;">{len(features)}</span></div>',
             unsafe_allow_html=True
         )
-    filtered = [f for f in features if query.lower() in f['name'].lower()] if query else features
+    filtered = [f for f in features if query.lower() in f['key'].lower() or query.lower() in f['name'].lower()] if query else features
 
     for feat in filtered:
         with st.container(border=True):
@@ -1439,7 +1412,8 @@ def _render_select_story():
                 # Xray-linked test info for the selected story is only fetched
                 # now (not when the story was merely selected), so clicking
                 # "Select" on a story stays instant.
-                _ensure_story_tests_synced(feat['key'], proj['key'], st.session_state.wiz_story)
+                with _page_loading_overlay("Checking for existing test cases..."):
+                    _ensure_story_tests_synced(feat['key'], proj['key'], st.session_state.wiz_story)
                 sel_story = next(s for s in stories if s['id'] == st.session_state.wiz_story)
                 if not sel_story['in_db']:
                     st.session_state.wiz_dialog = 'fetch_from_jira'
@@ -1486,12 +1460,15 @@ def _render_select_story():
             label = f'{story["id"]} - {story["title"]}'
             if st.button(label, key=f"wiz_story_row_{story['id']}", use_container_width=True,
                          type="primary" if is_selected else "secondary"):
-                # Just update the selection and rerun - no Jira/Xray/ChromaDB
-                # calls here, so the click is reflected in the UI immediately.
-                # Xray-linked test info for this story is fetched lazily,
-                # only when actually needed (Check & generate click).
                 st.session_state.wiz_story = story['id']
                 print(f"Selected story: {story['id']} - {story['title']}")
+                # Sync Jira/Xray-linked test counts for this story right away
+                # (under a loader) so the preview panel on the right shows the
+                # real "X test case(s) linked in Jira / Y generated by AI"
+                # counts immediately, instead of a stale 0/0 until "Check &
+                # generate" is clicked later.
+                with _page_loading_overlay("Checking for existing test cases..."):
+                    _ensure_story_tests_synced(feat['key'], proj['key'], story['id'])
                 st.rerun()
 
     with preview_col:
@@ -2001,6 +1978,9 @@ def _dialog_tests_exist():
             st.rerun()
     with c2:
         if st.button("View Existing Test Cases", use_container_width=True, key="dlg_exist_view"):
+            with _page_loading_overlay("Loading existing test cases..."):
+                st.session_state.wiz_library_tests_cache = _get_existing_tests_for_library(story['id'])
+                st.session_state.wiz_library_tests_cache_story = story['id']
             st.session_state.wiz_dialog = None
             st.session_state.wiz_view = 'library'
             st.rerun()
@@ -2063,7 +2043,8 @@ def _run_ai_generation(story, feat, project_key, num_test_cases=None, clarificat
         print(f"[WIZ-GEN] get_test_cases_by_epic failed: {e}")
         feature_tests = []
 
-    print(f"[WIZ-GEN] Context: {len(feature_stories)} similar stories, {len(feature_tests)} similar test cases. Calling AITestGenerator.generate_test_cases()...")
+    print(f"[WIZ-GEN] Context: {len(feature_stories)} similar stories, {len(feature_tests)} similar test cases. "
+          f"Calling AITestGenerator.generate_test_cases()...")
 
     ai_generator = AITestGenerator()
     gen_result = ai_generator.generate_test_cases(
@@ -2098,7 +2079,7 @@ def _tests_from_gen_result(gen_result, story_id):
         data_lines = [s.get('Data', '') for s in steps if s.get('Data')]
         expected_lines = [s.get('Expected Result', '') for s in steps if s.get('Expected Result')]
         tests.append({
-            "id": f"{story_id}_AI_TC{idx:03d}",
+            "id": f"{story_id}_TC{idx:03d}",
             "title": tc.get('title', f'Test Case {idx}'),
             "priority": "Medium",
             "type": "Functional",
@@ -2619,6 +2600,9 @@ def _save_approved_tests_to_chroma(proj, feat, story, approved_tests):
                 project_key=proj.get('key'),
                 feature_id=feat.get('key'),
                 feature_name=feat.get('name'),
+                preconditions=tc.get('preconditions', ''),
+                priority=tc.get('priority', ''),
+                test_type=tc.get('type', ''),
             )
     except Exception as e:
         print(f"Failed to save approved test cases to ChromaDB: {e}")
@@ -3146,7 +3130,11 @@ def _get_existing_tests_for_library(story_id):
 
 def _render_test_case_library():
     proj, feat, story = _current_story()
-    tests = _get_existing_tests_for_library(story['id'])
+    if (st.session_state.get('wiz_library_tests_cache_story') == story['id']
+            and st.session_state.get('wiz_library_tests_cache') is not None):
+        tests = st.session_state.wiz_library_tests_cache
+    else:
+        tests = _get_existing_tests_for_library(story['id'])
 
     history = st.session_state.get('wiz_generation_history', [])
     story_history = [h for h in history if h['story_id'] == story['id']]
@@ -3158,6 +3146,8 @@ def _render_test_case_library():
     )
 
     if st.button("Back to test case generator", key="lib_back_to_wizard"):
+        st.session_state.pop('wiz_library_tests_cache', None)
+        st.session_state.pop('wiz_library_tests_cache_story', None)
         st.session_state.wiz_view = 'wizard'
         st.session_state.wiz_step = 2
         st.rerun()
