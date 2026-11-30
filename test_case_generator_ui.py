@@ -571,22 +571,15 @@ def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, fe
     a new AI generation is approved. Returns the number of test cases now
     linked to this story (existing count if nothing new was fetched)."""
     try:
-        existing_tests = chroma.get_test_cases_by_story(story_key)
-        existing_count = len(existing_tests)
-        # Only count tests already pulled from Jira/Xray (source == 'xray')
-        # when deciding whether to skip the lookup below. Counting ALL
-        # records (including AI-generated ones not yet pushed to Jira) was
-        # wrong: a story with an AI-generated test case already saved would
-        # skip the Xray lookup entirely, even if it also had a real Sub Test
-        # Execution with linked Jira tests that was never checked - causing
-        # the "linked in Jira" count to stay stuck at 0 for that story while
-        # other stories (with no AI tests yet) synced correctly.
-        existing_jira_count = sum(1 for tc in existing_tests if tc.get('source') == 'xray')
+        existing_count = len(chroma.get_test_cases_by_story(story_key))
     except Exception:
         existing_count = 0
-        existing_jira_count = 0
 
-    if existing_jira_count > 0 or xray_client is None:
+    # Always re-query Jira/Xray live for this story's linked tests (instead of
+    # skipping when Jira-sourced tests already exist in ChromaDB), so newly
+    # added/removed tests in Jira's Sub Test Execution are picked up on every
+    # story click, not just the first time or only while the count is 0.
+    if xray_client is None:
         return existing_count
 
     try:
@@ -611,51 +604,72 @@ def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, fe
     except Exception as e:
         print(f"[WIZ] Could not fetch Xray tests from Sub Test Execution for story {story_key}: {e}")
 
+    # Remove any already-stored Jira/Xray test case for this story that is no
+    # longer in the live linked-test list (e.g. unlinked/deleted in Jira), so
+    # the count shrinks correctly instead of only ever growing.
+    try:
+        already_stored_xray_keys = {
+            tc.get('test_case_key') or tc.get('test_key')
+            for tc in chroma.get_test_cases_by_story(story_key)
+            if tc.get('source') == 'xray'
+        }
+        already_stored_xray_keys.discard(None)
+    except Exception:
+        already_stored_xray_keys = set()
+
+    stale_keys = already_stored_xray_keys - set(test_keys)
+    if stale_keys:
+        try:
+            chroma.test_cases.delete(ids=list(stale_keys))
+        except Exception as e:
+            print(f"[WIZ] Failed to remove unlinked Xray test(s) {stale_keys} for story {story_key}: {e}")
+
     if not test_keys:
-        return existing_count
+        return len(set(test_keys))
 
-    def _fetch_one(test_key):
-        details = xray_client.get_test_details_with_steps(test_key)
-        return test_key, details
+    # Only fetch full test details+steps (an expensive per-test GraphQL call)
+    # for keys we don't already have stored - this keeps the live "linked in
+    # Jira" count accurate on every click (cheap list calls above still run
+    # every time) without re-downloading unchanged test details/steps for
+    # tests we've already fetched before.
+    new_keys = [tk for tk in test_keys if tk not in already_stored_xray_keys]
 
-    stored_count = 0
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    with ThreadPoolExecutor(max_workers=min(8, len(test_keys))) as executor:
-        futures = {executor.submit(_fetch_one, tk): tk for tk in test_keys}
-        for future in as_completed(futures):
-            test_key = futures[future]
-            try:
-                _, details = future.result()
-                chroma.store_test_case_with_epic(
-                    epic_key=feature_key,
-                    source='xray',
-                    test_case_key=details.get('key', test_key),
-                    story_key=story_key,
-                    title=details.get('title', test_key),
-                    steps=details.get('steps', []),
-                    project_key=project_key,
-                    feature_id=feature_key,
-                )
-                stored_count += 1
-            except Exception as e:
-                print(f"[WIZ] Failed to fetch/store Xray test {test_key} for story {story_key}: {e}")
+    if new_keys:
+        def _fetch_one(test_key):
+            details = xray_client.get_test_details_with_steps(test_key)
+            return test_key, details
 
-    return stored_count
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=min(8, len(new_keys))) as executor:
+            futures = {executor.submit(_fetch_one, tk): tk for tk in new_keys}
+            for future in as_completed(futures):
+                test_key = futures[future]
+                try:
+                    _, details = future.result()
+                    chroma.store_test_case_with_epic(
+                        epic_key=feature_key,
+                        source='xray',
+                        test_case_key=details.get('key', test_key),
+                        story_key=story_key,
+                        title=details.get('title', test_key),
+                        steps=details.get('steps', []),
+                        project_key=project_key,
+                        feature_id=feature_key,
+                    )
+                except Exception as e:
+                    print(f"[WIZ] Failed to fetch/store Xray test {test_key} for story {story_key}: {e}")
+
+    return len(test_keys)
 
 
 def _ensure_story_tests_synced(feature_key, project_key, story_key):
-    """Lazily fetches/stores any Xray-linked tests for a single story the
-    first time it's actually opened/selected in the Select Story screen,
-    and refreshes that story's cached test counts in
-    `wiz_stories_by_feature`. This replaces doing the Xray lookup for every
-    story in the epic up front, which was the main cause of slow epic/story
-    loads."""
-    if 'wiz_story_tests_synced' not in st.session_state:
-        st.session_state.wiz_story_tests_synced = set()
-    sync_key = (feature_key, story_key)
-    if sync_key in st.session_state.wiz_story_tests_synced:
-        return
-
+    """Fetches/stores any Jira/Xray-linked tests for a single story every time
+    it's opened/selected in the Select Story screen, and refreshes that
+    story's cached test counts in `wiz_stories_by_feature`. This always
+    re-queries Jira/Xray live on every story click (no "already synced this
+    session" short-circuit), so newly added/removed tests in Jira are always
+    reflected immediately - at the cost of an extra Jira/Xray lookup on each
+    click."""
     try:
         chroma = _get_chroma()
         xray_client = _get_xray_client()
@@ -670,16 +684,6 @@ def _ensure_story_tests_synced(feature_key, project_key, story_key):
                 s['ai_tests'] = ai_tests
                 s['jira_tests'] = jira_tests
                 break
-
-        # Only remember this story as "synced" (skip re-querying Jira/Xray on
-        # future clicks in this session) once tests were actually found.
-        # If the lookup came back empty - e.g. the Sub Test Execution hadn't
-        # been linked to the story yet, or Jira/Xray was briefly unreachable -
-        # leave it un-synced so the NEXT "Check & generate" click retries the
-        # live lookup instead of permanently getting stuck showing 0/0 for
-        # the rest of this session.
-        if test_cases:
-            st.session_state.wiz_story_tests_synced.add(sync_key)
     except Exception as e:
         print(f"[WIZ] Failed to sync tests for story {story_key}: {e}")
 
