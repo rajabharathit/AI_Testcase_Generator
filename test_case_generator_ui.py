@@ -571,11 +571,22 @@ def _fetch_and_store_existing_tests_for_story(chroma, xray_client, story_key, fe
     a new AI generation is approved. Returns the number of test cases now
     linked to this story (existing count if nothing new was fetched)."""
     try:
-        existing_count = len(chroma.get_test_cases_by_story(story_key))
+        existing_tests = chroma.get_test_cases_by_story(story_key)
+        existing_count = len(existing_tests)
+        # Only count tests already pulled from Jira/Xray (source == 'xray')
+        # when deciding whether to skip the lookup below. Counting ALL
+        # records (including AI-generated ones not yet pushed to Jira) was
+        # wrong: a story with an AI-generated test case already saved would
+        # skip the Xray lookup entirely, even if it also had a real Sub Test
+        # Execution with linked Jira tests that was never checked - causing
+        # the "linked in Jira" count to stay stuck at 0 for that story while
+        # other stories (with no AI tests yet) synced correctly.
+        existing_jira_count = sum(1 for tc in existing_tests if tc.get('source') == 'xray')
     except Exception:
         existing_count = 0
+        existing_jira_count = 0
 
-    if existing_count > 0 or xray_client is None:
+    if existing_jira_count > 0 or xray_client is None:
         return existing_count
 
     try:
