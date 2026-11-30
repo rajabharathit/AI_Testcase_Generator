@@ -1088,6 +1088,23 @@ def display_test_case_generator_wizard():
         st.session_state.wiz_last_rendered_step = None
     if 'wiz_pending_generate' not in st.session_state:
         st.session_state.wiz_pending_generate = False
+    if 'wiz_pending_view_existing' not in st.session_state:
+        st.session_state.wiz_pending_view_existing = None
+
+    if st.session_state.get('wiz_pending_view_existing'):
+        # Load the existing-tests library and show the full-page overlay here
+        # (outside the dialog's own stacking context) instead of from inside
+        # the popup's button handler - a `position:fixed` overlay rendered
+        # inside st.dialog's modal only covers the dialog box, not the full
+        # page, because the dialog wrapper establishes its own containing
+        # block (e.g. via a CSS transform), which position:fixed is scoped to.
+        story_id = st.session_state.wiz_pending_view_existing
+        st.session_state.wiz_pending_view_existing = None
+        with _page_loading_overlay("Loading existing test cases..."):
+            st.session_state.wiz_library_tests_cache = _get_existing_tests_for_library(story_id)
+            st.session_state.wiz_library_tests_cache_story = story_id
+        st.session_state.wiz_view = 'library'
+        st.rerun()
 
     if st.session_state.wiz_view == 'library':
         _render_test_case_library()
@@ -1983,11 +2000,8 @@ def _dialog_tests_exist():
             st.rerun()
     with c2:
         if st.button("View Existing Test Cases", use_container_width=True, key="dlg_exist_view"):
-            with _page_loading_overlay("Loading existing test cases..."):
-                st.session_state.wiz_library_tests_cache = _get_existing_tests_for_library(story['id'])
-                st.session_state.wiz_library_tests_cache_story = story['id']
             st.session_state.wiz_dialog = None
-            st.session_state.wiz_view = 'library'
+            st.session_state.wiz_pending_view_existing = story['id']
             st.rerun()
     with c3:
         if st.button("Override & Regenerate", type="primary", use_container_width=True, key="dlg_exist_override"):
